@@ -8,8 +8,9 @@
     Saves (does not install) the modules, so nothing is added to any module path of the machine.
     The CI jobs put the folder first on PSModulePath for both Windows PowerShell 5.1 and PowerShell 7.
     Uses Save-PSResource (PSResourceGet) and falls back to Save-Module (PowerShellGet).
-    Every .ps1, .psd1 and .psm1 file directly in each module's version folder must have a Valid
-    Authenticode signature from that module's expected signer; otherwise the script throws.
+    Every .ps1, .psd1, .psm1 and .ps1xml file directly in each module's version folder (not in its
+    subfolders, and not the DLLs) must have a Valid Authenticode signature from that module's expected
+    signer; otherwise the script throws.
 
 .PARAMETER Path
     Folder to save the modules into. Created if missing.
@@ -39,7 +40,8 @@ $modules = [ordered]@{
     }
 }
 # Code files: every one of them directly in the module's version folder must be validly signed.
-$codeExtensions = @('.ps1', '.psd1', '.psm1')
+# .ps1xml is included because a types file can carry ScriptMethod and ScriptProperty code.
+$codeExtensions = @('.ps1', '.psd1', '.psm1', '.ps1xml')
 
 $null = New-Item -ItemType Directory -Path $Path -Force
 $usePSResourceGet = $null -ne (Get-Command -Name 'Save-PSResource' -ErrorAction SilentlyContinue)
@@ -62,7 +64,7 @@ foreach ($name in $modules.Keys) {
     $codeFiles = @(Get-ChildItem -LiteralPath $moduleRoot -File |
             Where-Object -FilterScript { $_.Extension -in $codeExtensions } | Sort-Object -Property Name)
     if ($codeFiles.Count -eq 0) {
-        throw "$name ${version}: no .ps1, .psd1 or .psm1 file in $moduleRoot to check."
+        throw "$name ${version}: no .ps1, .psd1, .psm1 or .ps1xml file in $moduleRoot to check."
     }
     $problems = [System.Collections.Generic.List[string]]::new()
     foreach ($file in $codeFiles) {

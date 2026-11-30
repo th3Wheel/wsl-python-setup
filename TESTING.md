@@ -64,7 +64,7 @@ The container test also checks that an **untagged** `git_user_name: '{{ 7*7 }}'`
 
 These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself first; nothing below installs software for you. Run everything from the repo folder in a normal, **not elevated**, terminal.
 
-1. Download the pinned test modules into a temporary folder (outside the repo, so the analyzer doesn't scan them; nothing is installed system-wide). It stops unless every `.ps1`, `.psd1` and `.psm1` file in each module folder has a valid Authenticode signature from that module's expected publisher:
+1. Download the pinned test modules into a temporary folder (outside the repo, so the analyzer doesn't scan them; nothing is installed system-wide). It stops unless every `.ps1`, `.psd1`, `.psm1` and `.ps1xml` file directly in each module's version folder has a valid Authenticode signature from that module's expected publisher. Subfolders and DLLs aren't checked:
 
    ```powershell
    pwsh -NoProfile -File .\.github\scripts\Save-TestModule.ps1 -Path "$env:TEMP\wslpy-test-modules"
