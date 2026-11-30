@@ -30,7 +30,7 @@ Green: safe on your PC. Blue: CI only (or a throwaway container). Amber: a throw
 
 | Layer | Proves | Can't prove |
 | --- | --- | --- |
-| Static checks | Every `.ps1` parses on 5.1 and 7; no PSScriptAnalyzer `Error`/`Warning` with the repo settings; the playbook passes `ansible-lint --profile production`; the shell script and workflow lint clean | Anything about behaviour |
+| Static checks | Every `.ps1` and `.psd1` parses on Windows PowerShell 5.1 and PowerShell 7 (`Test-PowerShellSyntax.ps1`, run in both Pester legs); no PSScriptAnalyzer `Error`/`Warning` with the repo settings; the playbook passes `ansible-lint --profile production`; shellcheck passes on every tracked `.sh` file; actionlint passes on `.github/workflows`, with the same shellcheck on its `run:` blocks | Anything about behaviour |
 | Pester `Unit` | Settings validation (user, versions, git name/email, `WslRoot`, drive roots, drive-relative paths such as `Z:` or `Z:foo` refused before any filesystem call, trailing line breaks), command-line quoting (round-tripped through the real Windows parser on Windows), `.wslconfig` merging, the YAML vars file byte for byte (`!unsafe`, apostrophes), Python version parsing, saved-state checks (tampered `state.json` rejected), settings precedence (parameter > saved > default > prompt) | Real ACLs, tasks or WSL: every side effect is mocked or redirected to Pester's `TestDrive` |
 | Pester `WindowsIntegration` | On a real Windows runner, with Windows PowerShell 5.1 and PowerShell 7: locked folders get only SYSTEM and Administrators with inheritance off and the right owner; a loose, foreign-owned or junction folder is renamed aside, not trusted; `Protect-WslRoot` locks a clean folder, refuses a junction inside or a foreign owner and changes no permission then; the resume task is registered with the right action, trigger, run level and settings, and removed; the `.cmd` launcher passes `-PythonVersions 3.14,3.15` and its `--wslpy-elevated` marker through intact | WSL itself: GitHub's Windows runners have no WSL 2, so nothing installs WSL, Debian, or reboots |
 | Debian container | The playbook, run as root against localhost exactly as the script runs it: run 1 changes things, run 2 reports `changed=0`; `uv`, `uvx`, `ruff`, `ty`, `python3.14`, `python3.15` exist and run; `~/.local/bin` is first on `PATH` in a non-login shell and `python3` is 3.14; git identity with an apostrophe; `/etc/wsl.conf` default user; a `{{ 7*7 }}` git name is rejected, tagged `!unsafe` or not | WSL specifics: `/mnt/c`, systemd, `wsl.conf` taking effect, the Windows side |
@@ -49,10 +49,11 @@ The container test also checks that an **untagged** `git_user_name: '{{ 7*7 }}'`
 
 | Command | Your PC | CI runner | Throwaway VM |
 | --- | --- | --- | --- |
-| ParseFile check, PSScriptAnalyzer | Safe | Runs | Optional |
+| `Test-PowerShellSyntax.ps1` (ParseFile check), PSScriptAnalyzer | Safe | Runs | Optional |
 | Pester `-Tag Unit` | Safe | Runs | Optional |
 | Container test `run-in-container.sh --docker` | Safe if you already have Docker (it only starts a container that is removed afterwards) | Runs (job container) | Optional |
 | `ansible-lint` | Safe from Linux, WSL or a container (it doesn't run on Windows itself) | Runs | Optional |
+| `shellcheck`, `actionlint` through `uvx` | Safe from Linux, WSL or a container (uvx keeps them in uv's cache, not system-wide) | Runs | Optional |
 | Pester `-Tag WindowsIntegration` | **Never**: changes ACLs and registers a scheduled task | Runs | Allowed |
 | `Install-WslPython.cmd -DryRun` | **Never** (needs admin rights; not worth the risk of a typo dropping `-DryRun`) | Runs (launcher test) | Allowed |
 | `Install-WslPython.cmd` / `.ps1` for real | **Never** until CI and the VM checklist pass | Never (no WSL 2 there) | That's what the VM is for |
@@ -75,14 +76,16 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    $env:PSModulePath = "$env:TEMP\wslpy-test-modules;$env:PSModulePath"
    ```
 
-3. Parse every PowerShell file:
+3. Parse every `.ps1` and `.psd1` file, as CI does (it only reads files and exits 1 on any parse error):
 
    ```powershell
-   Get-ChildItem -Recurse -Include *.ps1, *.psd1 -File | ForEach-Object {
-       $errors = $null
-       $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
-       '{0}: {1} parse errors' -f $_.Name, $errors.Count
-   }
+   .\.github\scripts\Test-PowerShellSyntax.ps1
+   ```
+
+   CI also runs it on Windows PowerShell 5.1. To do the same (`-ExecutionPolicy Bypass` applies to this one process only):
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\.github\scripts\Test-PowerShellSyntax.ps1
    ```
 
 4. PSScriptAnalyzer, as CI runs it (CI fails on any `Error` or `Warning`; `Information` is shown but doesn't fail):
@@ -118,6 +121,13 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    uvx --from 'ansible-lint==26.11.1' --with 'ansible-core==2.19.15' ansible-lint --offline --profile production ansible/
    ```
 
+8. Optional, same place: the pinned shellcheck and actionlint CI uses.
+
+   ```bash
+   git ls-files -z -- '*.sh' | xargs -0 uvx --from 'shellcheck-py==0.11.0.1' shellcheck
+   uvx --from 'actionlint-py==1.7.12.25' --with 'shellcheck-py==0.11.0.1' actionlint
+   ```
+
 ## Run CI from VS Code
 
 CI is [.github/workflows/ci.yml](.github/workflows/ci.yml). It runs on every pull request (to any branch, so stacked PRs are covered), on pushes to `main`, and on demand.
@@ -125,9 +135,10 @@ CI is [.github/workflows/ci.yml](.github/workflows/ci.yml). It runs on every pul
 | Job | Runner | What it runs |
 | --- | --- | --- |
 | `PSScriptAnalyzer` | `windows-latest` | Repo settings; fails on `Error` or `Warning` and annotates the line |
-| `Pester (Windows PowerShell 5.1)`, `Pester (PowerShell 7)` | `windows-latest` | `-Tag Unit`, then `-Tag WindowsIntegration`; NUnit XML uploaded as artifacts |
+| `Pester (Windows PowerShell 5.1)`, `Pester (PowerShell 7)` | `windows-latest` | `Test-PowerShellSyntax.ps1` in that PowerShell, then `-Tag Unit`, then `-Tag WindowsIntegration`; NUnit XML uploaded as artifacts |
 | `Playbook on Debian trixie` | `debian:trixie` job container, pinned by digest | `tests/ansible/run-in-container.sh` |
-| `ansible-lint (production profile)` | `ubuntu-latest` | ansible-lint 26.11.1 with ansible-core 2.19.15 |
+| `ansible-lint (production profile)` | `ubuntu-latest` | ansible-lint 26.11.1 with ansible-core 2.19.15, through uv 0.13.9 (hash-checked) |
+| `shellcheck and actionlint` | `ubuntu-latest` | shellcheck 0.11.0 (`shellcheck-py==0.11.0.1`) on every tracked `.sh` file, then actionlint 1.7.12 (`actionlint-py==1.7.12.25`) on `.github/workflows` with that shellcheck, through the same uv |
 
 To start it:
 
@@ -148,7 +159,9 @@ To follow it, use the **GitHub Actions** extension's sidebar, the PR's Checks ta
    - **PSScriptAnalyzer**: each finding is an `::error` annotation with file, line and rule; the table above it lists everything, `Information` included.
    - **Pester**: the log is in Pester's detailed format, with `[-]` before each failed test and the `Because` text. The summary line reads `Unit on PowerShell 5.1.x: N passed, N failed, N skipped`. A suite where everything was skipped counts as a failure. For the full result files: `gh run download <run-id> -n pester-windows-powershell` (or `-n pester-powershell-7`) and open `unit.xml` / `windows-integration.xml`. The launcher test also logs the `.cmd` output it parsed.
    - **Playbook on Debian trixie**: `Using ansible-core x.y.z`, then one `PASS:` or `FAIL:` line per check. On a `FAIL`, the playbook log of that run is printed just above it.
+   - **Parse check** (first step of each Pester job): one `::error` annotation per parse error with file, line and column; the last line counts the files.
    - **ansible-lint**: rule id, file and line per finding.
+   - **shellcheck and actionlint**: shellcheck prints `SCxxxx` with file and line; actionlint prints `file:line:col: message [rule]`, and shellcheck findings inside a `run:` block show up there as `[shellcheck]`.
 3. Fix it on the branch and push again. Don't "fix" a WindowsIntegration failure by running that tag on your PC.
 
 ## When something changes
