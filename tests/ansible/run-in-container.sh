@@ -25,9 +25,17 @@ readonly DEFAULT_TEST_IMAGE=debian:trixie@sha256:3cda3ca472ce45507a5109c6a390709
 
 run_with_docker() {
   local image=${WSLPY_TEST_IMAGE:-${DEFAULT_TEST_IMAGE}}
+  local mount_source=${repo_root}
   command -v docker >/dev/null 2>&1 || fail "docker not found"
+  # Git Bash (MSYS2) and Cygwin know /c/... paths that docker.exe doesn't: hand it C:/... instead.
+  if command -v cygpath >/dev/null 2>&1; then
+    mount_source=$(cygpath -m "${repo_root}")
+  fi
   printf 'Starting a throwaway %s container (removed afterwards)...\n' "${image}"
-  docker run --rm --volume "${repo_root}:/src:ro" --workdir / "${image}" \
+  # MSYS2 would otherwise rewrite the container-side paths (/src, /) into Windows paths.
+  # Both variables mean nothing outside Git Bash and MSYS2, so this is the same call on Linux and WSL.
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+    docker run --rm --volume "${mount_source}:/src:ro" --workdir / "${image}" \
     bash /src/tests/ansible/run-in-container.sh
 }
 

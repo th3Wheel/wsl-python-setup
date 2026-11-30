@@ -115,7 +115,7 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    bash tests/ansible/run-in-container.sh --docker
    ```
 
-   It starts `debian:trixie`, pinned by the same digest as CI, with the repo mounted read-only and removes the container afterwards. Without Docker, leave this to CI. Never run the script without `--docker` outside a container: it refuses, because inside it installs packages and creates a user.
+   It starts `debian:trixie`, pinned by the same digest as CI, with the repo mounted read-only and removes the container afterwards. From Git Bash, the script turns off MSYS path conversion for the `docker` call (`MSYS_NO_PATHCONV=1`, `MSYS2_ARG_CONV_EXCL='*'`) and mounts the repo by its `C:/...` path, so Git Bash's rewriting of `/src` and `/` can't break the arguments; from WSL it runs as is. Without Docker, leave this to CI. Never run the script without `--docker` outside a container: it refuses, because inside it installs packages and creates a user.
 
 7. Optional, from Linux, WSL or a container with [uv](https://docs.astral.sh/uv/): the pinned ansible-lint CI uses.
 
