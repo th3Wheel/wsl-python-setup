@@ -2,6 +2,11 @@
 # Unit tests: safe on any machine. Nothing here touches files outside TestDrive, ACLs, tasks or WSL.
 Set-StrictMode -Version Latest
 
+BeforeDiscovery {
+    # -Skip below calls Test-WindowsHost while Pester discovers the tests, before any BeforeAll runs.
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+}
+
 BeforeAll {
     . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
     . (Get-SetupScriptPath)
