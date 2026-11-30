@@ -20,7 +20,8 @@ fail() {
   exit 1
 }
 
-# Same image and digest as the playbook-debian job in .github/workflows/ci.yml; bump both together.
+# Same image and digest as the playbook-debian job in .github/workflows/ci.yml; bump both together
+# (that job fails if they differ).
 readonly DEFAULT_TEST_IMAGE=debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 
 run_with_docker() {
