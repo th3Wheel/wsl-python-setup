@@ -142,7 +142,7 @@ CI is [.github/workflows/ci.yml](.github/workflows/ci.yml). It runs on every pul
 | --- | --- | --- |
 | `PSScriptAnalyzer` | `windows-latest` | Repo settings; fails on `Error` or `Warning` and annotates the line |
 | `Pester (Windows PowerShell 5.1)`, `Pester (PowerShell 7)` | `windows-latest` | `Test-PowerShellSyntax.ps1` in that PowerShell, then `-Tag Unit`, then `-Tag WindowsIntegration`; NUnit XML uploaded as artifacts |
-| `Playbook on Debian trixie` | `debian:trixie` job container, pinned by digest | `tests/ansible/run-in-container.sh` |
+| `Playbook on Debian trixie` | `debian:trixie` job container, pinned by digest | A check that the default image in `tests/ansible/run-in-container.sh` has the same digest, then that script |
 | `ansible-lint (production profile)` | `ubuntu-latest` | ansible-lint 26.11.1 with ansible-core 2.19.15, through uv 0.13.9 (hash-checked) |
 | `shellcheck and actionlint` | `ubuntu-latest` | shellcheck 0.11.0 (`shellcheck-py==0.11.0.1`) on every tracked `.sh` file, then actionlint 1.7.12 (`actionlint-py==1.7.12.25`) on `.github/workflows` with that shellcheck, through the same uv |
 

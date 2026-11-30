@@ -113,13 +113,27 @@ jobs:
     timeout-minutes: 30
     # A throwaway container: the test installs packages and creates the user "tester".
     # Multi-arch index digest of debian:trixie as published on 2026-11-24. Keep it equal to the
-    # default image in tests/ansible/run-in-container.sh, and bump both on purpose, in their own commit.
+    # default image in tests/ansible/run-in-container.sh (the first step below fails if they differ),
+    # and bump both on purpose, in their own commit.
     container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check that the script's default image is the same as this job's
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='debian:trixie@sha256:[0-9a-f]{64}'
+          ci_image=$(grep -oE "$pattern" .github/workflows/ci.yml | sort -u || true)
+          script_image=$(grep -oE "$pattern" tests/ansible/run-in-container.sh | sort -u || true)
+          printf 'ci.yml:              %s\nrun-in-container.sh: %s\n' "${ci_image:-none}" "${script_image:-none}"
+          if [[ -z $ci_image || $ci_image == *$'\n'* || $ci_image != "$script_image" ]]; then
+            echo '::error::The debian:trixie digest in ci.yml and the default in tests/ansible/run-in-container.sh differ (or one is missing). Bump both together.'
+            exit 1
+          fi
 
       - name: Run the playbook twice and check the result
         shell: bash
