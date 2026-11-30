@@ -101,11 +101,13 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    .\tests\pester\Invoke-PesterSuite.ps1 -Tag Unit
    ```
 
-   To try them on Windows PowerShell 5.1 as well (same modules folder, still unelevated):
+   To try them on Windows PowerShell 5.1 as well, run this from the same `pwsh` window as step 2 (still unelevated). `powershell.exe` inherits the modules folder from it, and `-ExecutionPolicy Bypass` applies to that one process only, so it works under the default `Restricted` policy without changing any setting:
 
    ```powershell
-   powershell -NoProfile -Command '$env:PSModulePath = "$env:TEMP\wslpy-test-modules;$env:PSModulePath"; .\tests\pester\Invoke-PesterSuite.ps1 -Tag Unit'
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\pester\Invoke-PesterSuite.ps1 -Tag Unit
    ```
+
+   Never run `Set-ExecutionPolicy` for this, at any scope.
 
 6. Optional, only if Docker already works on your PC (Docker Desktop, or Docker inside an existing WSL distro): the playbook in a throwaway Debian container. From bash (Git Bash or WSL) in the repo folder:
 
