@@ -96,22 +96,22 @@ param(
     [ValidateSet('A', 'B')]
     [string] $Option = 'A',
 
-    [ValidatePattern('^[A-Za-z]$')]
+    [ValidatePattern('^[A-Za-z]\z')]
     [string] $DevDriveLetter = 'D',
 
     [string] $WslRoot = '',
 
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*\z')]
     [string] $DistroName = 'Debian',
 
-    [ValidatePattern('(?-i)^[a-z_][a-z0-9_-]{0,31}$')]
+    [ValidatePattern('(?-i)^[a-z_][a-z0-9_-]{0,31}\z')]
     [string] $LinuxUser,
 
     # Strings, split on commas and spaces in the script, so "3.14,3.15" works from cmd.exe too.
     [ValidateNotNullOrEmpty()]
     [string[]] $PythonVersions = @('3.14', '3.15'),
 
-    [ValidatePattern('^3\.\d{1,2}$')]
+    [ValidatePattern('^3\.\d{1,2}\z')]
     [string] $DefaultPython = '3.14',
 
     [string] $GitUserName = '',
@@ -151,12 +151,13 @@ $script:PayloadDir = Join-Path -Path $script:StateDir -ChildPath 'payload'
 $script:PayloadScriptPath = Join-Path -Path $script:PayloadDir -ChildPath 'Install-WslPython.ps1'
 $script:PlaybookPath = Join-Path -Path $script:PayloadDir -ChildPath 'ansible\wsl-python.yml'
 $script:TaskName = 'WslPythonSetup-Resume'
-$script:UserNamePattern = '(?-i)^[a-z_][a-z0-9_-]{0,31}$'
-$script:PythonPattern = '^3\.\d{1,2}$'
-$script:DistroPattern = '^[A-Za-z0-9][A-Za-z0-9._-]*$'
-$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:\p{Cc}]*$'
-$script:GitNamePattern = '^[^{}%\p{Cc}]*$'
-$script:GitEmailPattern = '^[^@\s{}%\p{Cc}]+@[^@\s{}%\p{Cc}]+$'
+# \z, not $: in .NET, $ also matches before a final line break, so 'tester`n' would pass.
+$script:UserNamePattern = '(?-i)^[a-z_][a-z0-9_-]{0,31}\z'
+$script:PythonPattern = '^3\.\d{1,2}\z'
+$script:DistroPattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\z'
+$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:\p{Cc}]*\z'
+$script:GitNamePattern = '^[^{}%\p{Cc}]*\z'
+$script:GitEmailPattern = '^[^@\s{}%\p{Cc}]+@[^@\s{}%\p{Cc}]+\z'
 $script:GitForbiddenPattern = '[{}%\p{Cc}]'
 # SYSTEM and BUILTIN\Administrators, by SID so it works in every Windows language.
 $script:TrustedSids = @('S-1-5-18', 'S-1-5-32-544')
@@ -904,10 +905,10 @@ function Test-SetupSetting {
     [CmdletBinding()]
     [OutputType([bool])]
     param([Parameter(Mandatory)] [pscustomobject] $Settings)
-    if ($Settings.Option -cnotmatch '^[AB]$') {
+    if ($Settings.Option -cnotmatch '^[AB]\z') {
         throw "Option '$($Settings.Option)' isn't valid: use A or B."
     }
-    if ($Settings.DevDriveLetter -notmatch '^[A-Za-z]$') {
+    if ($Settings.DevDriveLetter -notmatch '^[A-Za-z]\z') {
         throw "Dev Drive letter '$($Settings.DevDriveLetter)' isn't valid: use one letter, such as D."
     }
     if ($Settings.DistroName -notmatch $script:DistroPattern) {
