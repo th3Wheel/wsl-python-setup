@@ -1,5 +1,4 @@
 #Requires -Version 5.1
-#Requires -RunAsAdministrator
 
 <#
 .SYNOPSIS
@@ -74,6 +73,17 @@
     Continues with the saved choices. The scheduled task uses it after the
     reboot; you can also use it to retry a resumed run that stopped.
 
+.PARAMETER DryRun
+    Prints the settings this run would use (your parameters, then the
+    defaults; saved choices are not read) and stops before it changes
+    anything: no work folder, log, scheduled task, .wslconfig or WSL call.
+    It never prompts. CI uses it to test Install-WslPython.cmd.
+
+.NOTES
+    Tests load the functions without running the setup: dot-source the script
+    (. .\Install-WslPython.ps1), or set WSLPY_TEST_IMPORT=1. Then only the
+    functions and constants are defined; nothing else runs. See TESTING.md.
+
 .EXAMPLE
     .\Install-WslPython.ps1
 
@@ -120,26 +130,34 @@ param(
 
     [switch] $UseDefaults,
 
-    [switch] $Resume
+    [switch] $Resume,
+
+    [switch] $DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Documented WSL switch: wsl.exe prints UTF-8 instead of UTF-16, so its output parses.
-$env:WSL_UTF8 = '1'
+# Test import: dot-sourced, or WSLPY_TEST_IMPORT=1. Only the functions and constants
+# are defined; the environment is left alone and the main block below doesn't run.
+$script:ImportOnly = ($MyInvocation.InvocationName -eq '.') -or ($env:WSLPY_TEST_IMPORT -eq '1')
 
-# The elevated run loads modules (ScheduledTasks, Dism, Storage...) only from the
-# system folders, never from your Documents or a user-set path that others can change.
-$systemModulePaths = @(Join-Path -Path $PSHOME -ChildPath 'Modules')
-if ($env:ProgramFiles) {
-    $systemModulePaths += Join-Path -Path $env:ProgramFiles -ChildPath 'PowerShell\Modules'
-    $systemModulePaths += Join-Path -Path $env:ProgramFiles -ChildPath 'WindowsPowerShell\Modules'
+if (-not $script:ImportOnly) {
+    # Documented WSL switch: wsl.exe prints UTF-8 instead of UTF-16, so its output parses.
+    $env:WSL_UTF8 = '1'
+
+    # The elevated run loads modules (ScheduledTasks, Dism, Storage...) only from the
+    # system folders, never from your Documents or a user-set path that others can change.
+    $systemModulePaths = @(Join-Path -Path $PSHOME -ChildPath 'Modules')
+    if ($env:ProgramFiles) {
+        $systemModulePaths += Join-Path -Path $env:ProgramFiles -ChildPath 'PowerShell\Modules'
+        $systemModulePaths += Join-Path -Path $env:ProgramFiles -ChildPath 'WindowsPowerShell\Modules'
+    }
+    if ($env:SystemRoot) {
+        $systemModulePaths += Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\Modules'
+    }
+    $env:PSModulePath = ($systemModulePaths | Select-Object -Unique) -join [IO.Path]::PathSeparator
 }
-if ($env:SystemRoot) {
-    $systemModulePaths += Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\Modules'
-}
-$env:PSModulePath = ($systemModulePaths | Select-Object -Unique) -join [IO.Path]::PathSeparator
 
 $script:ScriptPath = $PSCommandPath
 $script:SourceDir = $PSScriptRoot
@@ -1073,17 +1091,18 @@ function Register-ResumeTask {
         Registers the scheduled task that resumes the setup at the next sign-in.
     .DESCRIPTION
         It runs the copy in the locked folder, also on battery, with no time limit.
+        TaskName is a parameter only so tests can use a throwaway task.
     #>
     [CmdletBinding()]
-    param()
+    param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $argument = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume' -f $script:PayloadScriptPath
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argument
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
-    $null = Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Force
-    Write-StatusLine -Level OK -Message "Scheduled task '$script:TaskName' will resume the setup when $user signs in."
+    $null = Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Force
+    Write-StatusLine -Level OK -Message "Scheduled task '$TaskName' will resume the setup when $user signs in."
 }
 
 function Unregister-ResumeTask {
@@ -1092,11 +1111,11 @@ function Unregister-ResumeTask {
         Removes the resume task if it exists.
     #>
     [CmdletBinding()]
-    param()
-    $task = Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($null -ne $task) {
-        Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false
-        Write-StatusLine -Level OK -Message "Removed scheduled task '$script:TaskName'."
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-StatusLine -Level OK -Message "Removed scheduled task '$TaskName'."
     }
 }
 
@@ -1629,6 +1648,19 @@ function Show-Done {
 
 #region Main
 
+function Test-Administrator {
+    <#
+    .SYNOPSIS
+        True when this process runs with administrator rights (elevated).
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
 function Invoke-Setup {
     <#
     .SYNOPSIS
@@ -1694,6 +1726,48 @@ function Invoke-Setup {
     Show-Done -Settings $Settings
 }
 
+if ($script:ImportOnly) {
+    if ($MyInvocation.InvocationName -ne '.') {
+        Write-Host 'WSLPY_TEST_IMPORT=1 is set: functions loaded, nothing ran. Remove that variable to run the setup.'
+    }
+    return
+}
+
+if (-not (Test-Administrator)) {
+    Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
+    exit 1
+}
+
+$given = @{
+    Option         = $Option
+    DevDriveLetter = $DevDriveLetter
+    WslRoot        = $WslRoot
+    DistroName     = $DistroName
+    LinuxUser      = $LinuxUser
+    PythonVersions = $PythonVersions
+    DefaultPython  = $DefaultPython
+    GitUserName    = $GitUserName
+    GitUserEmail   = $GitUserEmail
+}
+$bound = @{}
+foreach ($key in $PSBoundParameters.Keys) { $bound[$key] = $true }
+
+if ($DryRun) {
+    # Parameters and defaults only: no saved choices, no prompts, and it stops before any change.
+    try {
+        $settings = Resolve-SetupSetting -Bound $bound -Given $given -Ask $false
+        $null = Test-SetupSetting -Settings $settings
+    }
+    catch {
+        Write-StatusLine -Level ERROR -Message $_.Exception.Message
+        exit 1
+    }
+    Show-SetupSetting -Settings $settings
+    Write-Host ('DRYRUN-SETTINGS ' + ($settings | ConvertTo-Json -Depth 4 -Compress))
+    Write-StatusLine -Level INFO -Message 'Dry run: nothing was changed.'
+    exit 0
+}
+
 $logPath = $null
 $transcribing = $false
 $previousEncoding = $null
@@ -1744,19 +1818,6 @@ try {
         if ($null -ne $saved) {
             Write-StatusLine -Level INFO -Message 'Using the choices saved by the last run as defaults.'
         }
-        $given = @{
-            Option         = $Option
-            DevDriveLetter = $DevDriveLetter
-            WslRoot        = $WslRoot
-            DistroName     = $DistroName
-            LinuxUser      = $LinuxUser
-            PythonVersions = $PythonVersions
-            DefaultPython  = $DefaultPython
-            GitUserName    = $GitUserName
-            GitUserEmail   = $GitUserEmail
-        }
-        $bound = @{}
-        foreach ($key in $PSBoundParameters.Keys) { $bound[$key] = $true }
         $settings = Resolve-SetupSetting -Bound $bound -Given $given -Ask (-not $UseDefaults) -Saved $saved
         $null = Test-SetupSetting -Settings $settings
         Show-SetupSetting -Settings $settings
