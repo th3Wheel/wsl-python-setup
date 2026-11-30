@@ -72,6 +72,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Runs in this leg's shell, so every file is parsed by both Windows PowerShell 5.1 and PowerShell 7.
+      - name: Parse every .ps1 and .psd1 file
+        run: .\.github\scripts\Test-PowerShellSyntax.ps1
+
       - name: Save pinned PowerShell modules
         shell: pwsh
         run: ./.github/scripts/Save-TestModule.ps1 -Path "$env:RUNNER_TEMP\modules"
@@ -151,3 +155,47 @@ jobs:
           set -euo pipefail
           uvx --from 'ansible-lint==26.11.1' --with 'ansible-core==2.19.15' \
             ansible-lint --offline --profile production ansible/
+
+  shell-and-workflow-lint:
+    name: shellcheck and actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pip checks the wheel against the sha256 hashes in .github/requirements/uv.txt (from PyPI).
+      # Only uv and uvx go on PATH, not the venv's python.
+      - name: Install pinned uv (hash-checked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary=:all: --no-deps -r .github/requirements/uv.txt
+          mkdir -p "$RUNNER_TEMP/uv-bin"
+          ln -s "$RUNNER_TEMP/uv-venv/bin/uv" "$RUNNER_TEMP/uv-venv/bin/uvx" "$RUNNER_TEMP/uv-bin/"
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv-bin/uv" --version
+
+      - name: Run shellcheck on every tracked .sh file
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+          if [[ ${#scripts[@]} -eq 0 ]]; then
+            echo '::error::No tracked .sh file found.'
+            exit 1
+          fi
+          printf 'shellcheck %s\n' "${scripts[@]}"
+          uvx --from 'shellcheck-py==0.11.0.1' shellcheck "${scripts[@]}"
+
+      # --with puts the same pinned shellcheck on actionlint's PATH, so the run: blocks are checked
+      # with it rather than with whatever shellcheck the runner image has.
+      - name: Run actionlint on .github/workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          uvx --from 'actionlint-py==1.7.12.25' --with 'shellcheck-py==0.11.0.1' actionlint -color

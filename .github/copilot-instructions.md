@@ -16,7 +16,7 @@ Those run only on the GitHub Actions runner (push the branch or open a PR) or on
 
 ## Allowed here
 
-Only the commands in TESTING.md, "Run the safe checks on your PC": the parse check, PSScriptAnalyzer, Pester `-Tag Unit`, and the container test with `--docker` if Docker already works. Don't install software, modules or tools system-wide.
+Only the commands in TESTING.md, "Run the safe checks on your PC": the parse check, PSScriptAnalyzer, Pester `-Tag Unit`, the container test with `--docker` if Docker already works, and the `uvx` linters (ansible-lint, shellcheck, actionlint) from Linux or WSL if uv is already installed. Don't install software, modules or tools system-wide.
 
 ## Code
 
