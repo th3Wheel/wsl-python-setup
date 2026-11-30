@@ -121,6 +121,8 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    uvx --from 'ansible-lint==26.11.1' --with 'ansible-core==2.19.15' ansible-lint --offline --profile production ansible/
    ```
 
+   `--offline` is ansible-lint's own flag, not uv's: it tells ansible-lint not to install a `requirements.yml` (this playbook has none) and not to refresh its schemas online. uvx still downloads ansible-lint and ansible-core on the first run.
+
 8. Optional, same place: the pinned shellcheck and actionlint CI uses.
 
    ```bash
