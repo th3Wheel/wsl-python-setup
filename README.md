@@ -1,2 +1,133 @@
-# wsl-python-setup
-One-command WSL 2 + Debian + uv/ruff/ty setup for Windows
+# WSL Python bootstrap
+
+One command that does what the WSL Python setup guide walks through by hand: WSL 2, Debian, uv, ruff, ty and Python, ready for VS Code.
+
+## What it does
+
+- Installs or updates WSL 2 (with no Ubuntu), and sets the GUI layer off in `%UserProfile%\.wslconfig` without touching your other settings.
+- Option B: keeps Debian's disk, swap file and crash dumps on your Dev Drive (under `-WslRoot`, `D:\WSL` by default). That folder is locked so only you, SYSTEM and Administrators can open it. If it already exists, the script first checks everything in it without following links: a junction or symbolic link anywhere inside, or anything owned by another user, stops the setup with the path to move or delete. Otherwise it locks the folder, makes everything inside inherit that, and prints a `WARN` line.
+- Installs Debian and creates your Linux user (you type its password yourself; the script never sees it).
+- Runs an Ansible playbook inside Debian: package upgrade and base packages, `~/code`, uv (through pipx), ruff and ty, Python 3.14 and 3.15, `~/.local/bin` first on `PATH`, bash completion, and your git name and email if you give them.
+- Makes your user Debian's default user, so `wsl -d Debian` no longer opens as root.
+
+```mermaid
+flowchart TD
+  A["Install-WslPython.cmd<br/>(asks for admin rights)"] --> B["Install-WslPython.ps1<br/>locked work folder in Program Files, your choices"]
+  B --> C{"WSL 2 ready?"}
+  C -->|"No"| D["wsl --install --no-distribution<br/>+ resume task"]
+  D --> E["Reboot, then sign in"]
+  E -->|"resumes by itself"| B
+  C -->|"Yes"| F[".wslconfig<br/>(+ Dev Drive folders for Option B)"]
+  F --> G["Debian installed<br/>+ your Linux user"]
+  G --> H["Ansible playbook as root<br/>(locked copy of ansible/wsl-python.yml)"]
+  H --> I["Done: open a new terminal,<br/>cd ~/code"]
+```
+
+## Before you start
+
+- Windows 11, signed in with an account that can run things as administrator.
+- For Option B: a Dev Drive that already exists. Create it as in step 1.2 of the guide; the script won't make one.
+- Internet access (Debian packages, PyPI and the uv Python downloads on GitHub).
+- A distro you trust. UAC isn't a security boundary: the setup runs commands inside your own distro as root, so only run it on a distro you trust.
+
+## Run it
+
+Double-click `Install-WslPython.cmd`. It asks for admin rights, then asks a few questions. Press Enter to take the value in brackets; for the git questions, type `-` to clear a saved value. It shows a summary and asks `Continue? [Y/n]` before it changes anything.
+
+- **Option A**: no Dev Drive. Debian goes in WSL's default place on `C:`.
+- **Option B**: Dev Drive. Debian goes in `<WslRoot>\<DistroName>`; the swap file and crash dumps go under `<WslRoot>` too.
+
+For an unattended run, use an elevated PowerShell in this folder (or pass the same arguments to the `.cmd`):
+
+```powershell
+.\Install-WslPython.ps1 -Option B -DevDriveLetter D -UseDefaults
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `-Option A\|B` | last run's choice, else asked (A with `-UseDefaults`) | A = no Dev Drive, B = Dev Drive |
+| `-DevDriveLetter` | `D` | Dev Drive letter (Option B only) |
+| `-WslRoot` | `<Letter>:\WSL` | Folder for WSL files (Option B only), not a drive root; Debian goes in `<WslRoot>\<DistroName>` |
+| `-DistroName` | `Debian` | WSL distro to install or reuse |
+| `-LinuxUser` | the distro's existing UID 1000 user, else your Windows user name, lowercased | Linux user to create or reuse (lower case only) |
+| `-PythonVersions` | `3.14`, `3.15` | Python versions uv installs; `3.14,3.15` works from the `.cmd` too |
+| `-DefaultPython` | `3.14` | Version behind `python` and `python3`; must be one of `-PythonVersions` |
+| `-GitUserName` | empty (skip) | `git config --global user.name`; no `{ } %` |
+| `-GitUserEmail` | empty (skip) | `git config --global user.email`; no `{ } %` |
+| `-UseDefaults` | off | Don't ask; use your parameters, then last run's choices, then the defaults |
+| `-Resume` | off | Carry on with the saved choices (the reboot task uses it) |
+
+Every run saves your choices; the next run offers them as its defaults (parameters you pass still win).
+
+`-UseDefaults` still stops for your new Linux password (typed straight into `passwd`). If Debian only registers on its first launch, the script stops and tells you to open Debian once from the Start menu, create your user, then run it again.
+
+## The reboot
+
+A machine without WSL 2 needs one reboot. The script installs WSL, registers a scheduled task named `WslPythonSetup-Resume`, and asks `Reboot now? [Y/n]`. With `-UseDefaults` it never reboots for you: it tells you to reboot when it suits you.
+
+After the reboot, sign in. A PowerShell window opens by itself and carries on with the same choices (also on battery, with no time limit). The task removes itself as the very first thing it does, so it runs only once. If Windows won't restart when you answer yes (for example, because another user is signed in), restart it yourself: the task stays registered and the setup carries on at your next sign-in. If the resumed run stops, it says why; fix that, then run `Install-WslPython.cmd -Resume`, or run `Install-WslPython.cmd` again. If WSL still needs a reboot after the reboot, it stops with an error instead of rebooting in a loop.
+
+## Run it again
+
+Safe at any time. Each step checks first and skips what's already done: WSL already installed, folders already there, `.wslconfig` already set, Debian already registered, your user already there (if an earlier run stopped before its password was set, it asks for the password again), packages and tools already installed. The playbook then reports `changed=0`.
+
+Three steps can close open WSL windows, and each prints a `WARN` line first: `wsl --update` may close open distros, changing `.wslconfig` shuts WSL down, and Debian is restarted if it doesn't already start as your user.
+
+It doesn't upgrade tools that are already installed. For that, inside Debian: `pipx upgrade uv` and `uv tool upgrade --all`.
+
+## Run only the Linux part
+
+Inside Debian, from this folder (Windows drives are under `/mnt`, for example `/mnt/c/Users/<you>/Downloads/bootstrap`):
+
+```bash
+sudo apt install -y ansible-core
+cd ansible
+cp vars.example.yml ~/wsl-python-vars.yml   # set target_user, and git name/email if you want
+sudo ANSIBLE_PIPELINING=1 ansible-playbook wsl-python.yml -e @"$HOME/wsl-python-vars.yml"
+```
+
+The vars file is YAML. Keep the `!unsafe` tags on the git values: they stop Ansible from treating the text as a template, and they are the real protection. The playbook's check for `{ }` in the git values runs after Ansible has already read them, so it can't stop a template in an untagged value; it only catches stray braces. Or skip the file and pass only your user name:
+
+```bash
+sudo ansible-playbook wsl-python.yml -e target_user="$USER"
+```
+
+The playbook checks for ansible-core 2.16 or later (Debian 12's 2.14 is too old) and only uses its built-in modules.
+
+## Logs and saved files
+
+Everything lives in `%ProgramFiles%\WslPythonSetup` (usually `C:\Program Files\WslPythonSetup`), which only SYSTEM and Administrators can open (use an elevated window to read it). Program Files is used because other users can't create anything there, so nobody can plant the folder or swap it for a link beforehand. Every folder in it is created with these permissions in the same step. If `WslPythonSetup` (or a folder inside it) already existed with looser permissions, or was a link, the script doesn't open or delete it: it renames it aside to `<name>.untrusted-<timestamp>`, prints a `WARN` line with that path, and starts a fresh folder.
+
+- `setup-<timestamp>.log`: a log of every run.
+- `state.json`: your saved choices. `vars.yml`: the Ansible vars file (git values tagged `!unsafe`).
+- `payload\`: a copy of the script and playbook, refreshed on every run. The resume task and Ansible use this copy, never your Downloads folder.
+
+## Clean up
+
+When you're done, from an elevated PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force "$env:ProgramFiles\WslPythonSetup"   # logs, saved choices, script copy
+Get-Item "$env:ProgramFiles\WslPythonSetup.untrusted-*"           # folders moved aside (see WARN lines), if any
+Get-ChildItem "$env:USERPROFILE\.wslconfig.bak-*"                # old .wslconfig backups; delete the ones you don't need
+```
+
+Delete each folder moved aside from an elevated cmd, not with `Remove-Item -Recurse` (Windows PowerShell 5.1 can follow a junction left inside it and delete what it points to):
+
+```bat
+rmdir /s /q "<path>"
+```
+
+`<path>` is the full path from the `WARN` line, for example `C:\Program Files\WslPythonSetup.untrusted-20261130105554`.
+
+## Lint it yourself
+
+On Windows: `Install-PSResource PSScriptAnalyzer`, then `Invoke-ScriptAnalyzer -Path .\Install-WslPython.ps1 -Settings .\PSScriptAnalyzerSettings.psd1`. (It wasn't run when this was written: the PowerShell Gallery was out of reach there.) The playbook passes `ansible-lint --profile production`.
+
+## What it doesn't do
+
+- VS Code and its extensions on Windows: guide section 4.
+- Per-project ruff and ty pins (`uv add --dev ruff "ty==..."`): guide section 3.1.
+- Moving a distro you already have: it keeps it where it is and prints the `wsl --manage <DistroName> --move <path>` command from guide step 1.4.
+
+Next step when it's done: open a **new** terminal (so PATH and completion load), then `cd ~/code` and follow guide section 3.1, then `code .`.
