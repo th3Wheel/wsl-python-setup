@@ -6,7 +6,7 @@
 #   tests/ansible/run-in-container.sh            # already inside the throwaway container (CI job container)
 #
 # Inside, it installs packages and creates the user "tester", so it refuses to run outside a container.
-# WSLPY_TEST_IMAGE picks another image for --docker (default debian:trixie).
+# WSLPY_TEST_IMAGE picks another image for --docker (default: debian:trixie pinned by digest, as in CI).
 set -euo pipefail
 
 readonly TEST_USER=tester
@@ -20,8 +20,11 @@ fail() {
   exit 1
 }
 
+# Same image and digest as the playbook-debian job in .github/workflows/ci.yml; bump both together.
+readonly DEFAULT_TEST_IMAGE=debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
 run_with_docker() {
-  local image=${WSLPY_TEST_IMAGE:-debian:trixie}
+  local image=${WSLPY_TEST_IMAGE:-${DEFAULT_TEST_IMAGE}}
   command -v docker >/dev/null 2>&1 || fail "docker not found"
   printf 'Starting a throwaway %s container (removed afterwards)...\n' "${image}"
   docker run --rm --volume "${repo_root}:/src:ro" --workdir / "${image}" \

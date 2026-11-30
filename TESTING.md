@@ -12,7 +12,7 @@ flowchart TD
   S["Static checks<br/>ParseFile, PSScriptAnalyzer,<br/>ansible-lint, shellcheck, actionlint"]
   U["Pester Unit<br/>pure functions, TestDrive only"]
   W["Pester WindowsIntegration<br/>ACLs, scheduled task, .cmd launcher<br/>(GitHub Windows runner)"]
-  D["Playbook in a Debian container<br/>two runs, tools, PATH, template check<br/>(debian:trixie)"]
+  D["Playbook in a Debian container<br/>two runs, tools, PATH, template check<br/>(debian:trixie, pinned by digest)"]
   V["VM checklist<br/>real WSL install, reboot, resume<br/>(throwaway Windows 11 VM)"]
   P["Your PC"]
   S --> U --> W --> V
@@ -110,7 +110,7 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    bash tests/ansible/run-in-container.sh --docker
    ```
 
-   It starts `debian:trixie` with the repo mounted read-only and removes the container afterwards. Without Docker, leave this to CI. Never run the script without `--docker` outside a container: it refuses, because inside it installs packages and creates a user.
+   It starts `debian:trixie`, pinned by the same digest as CI, with the repo mounted read-only and removes the container afterwards. Without Docker, leave this to CI. Never run the script without `--docker` outside a container: it refuses, because inside it installs packages and creates a user.
 
 7. Optional, from Linux, WSL or a container with [uv](https://docs.astral.sh/uv/): the pinned ansible-lint CI uses.
 
@@ -126,7 +126,7 @@ CI is [.github/workflows/ci.yml](.github/workflows/ci.yml). It runs on every pul
 | --- | --- | --- |
 | `PSScriptAnalyzer` | `windows-latest` | Repo settings; fails on `Error` or `Warning` and annotates the line |
 | `Pester (Windows PowerShell 5.1)`, `Pester (PowerShell 7)` | `windows-latest` | `-Tag Unit`, then `-Tag WindowsIntegration`; NUnit XML uploaded as artifacts |
-| `Playbook on Debian trixie` | `debian:trixie` job container | `tests/ansible/run-in-container.sh` |
+| `Playbook on Debian trixie` | `debian:trixie` job container, pinned by digest | `tests/ansible/run-in-container.sh` |
 | `ansible-lint (production profile)` | `ubuntu-latest` | ansible-lint 26.11.1 with ansible-core 2.19.15 |
 
 To start it:
@@ -156,4 +156,4 @@ To follow it, use the **GitHub Actions** extension's sidebar, the PR's Checks ta
 - New pure function: add `Unit` tests; they must pass on both PowerShell versions.
 - New side effect on Windows (ACL, task, registry, file outside `TestDrive`): mock it in `Unit` tests, and cover the real thing in a `WindowsIntegration` test that works only under `RUNNER_TEMP` and cleans up in `AfterAll`.
 - Anything about WSL, reboots or resuming: add a step to the [VM checklist](docs/vm-test-checklist.md).
-- Pinned versions (actions by commit SHA, Pester, PSScriptAnalyzer, ansible-lint, ansible-core) are bumped on purpose, in their own commit.
+- Pinned versions (actions by commit SHA, the `debian:trixie` digest in `ci.yml` and `run-in-container.sh`, uv and its hashes in `.github/requirements/uv.txt`, Pester, PSScriptAnalyzer, ansible-lint, ansible-core) are bumped on purpose, in their own commit.
