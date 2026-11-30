@@ -2,6 +2,11 @@
 # Unit tests: safe on any machine. The Windows round-trip compiles a P/Invoke helper in memory only.
 Set-StrictMode -Version Latest
 
+BeforeDiscovery {
+    # -Skip below calls Test-WindowsHost while Pester discovers the tests, before any BeforeAll runs.
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+}
+
 BeforeAll {
     . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
     . (Get-SetupScriptPath)
