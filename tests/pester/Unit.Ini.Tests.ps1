@@ -1,0 +1,82 @@
+#Requires -Version 5.1
+# Unit tests: safe on any machine. Merge-IniSetting only edits an in-memory list.
+Set-StrictMode -Version Latest
+
+BeforeAll {
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+    . (Get-SetupScriptPath)
+}
+
+Describe 'Merge-IniSetting' -Tag 'Unit' {
+    It 'adds the section and key to an empty file' {
+        $lines = ConvertTo-LineList
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[wsl2]', 'guiApplications=false')
+    }
+
+    It 'adds a new section after a blank line, keeping the other section' {
+        $lines = ConvertTo-LineList -Line @('[general]', 'instanceIdleTimeout=60000')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[general]', 'instanceIdleTimeout=60000', '', '[wsl2]', 'guiApplications=false')
+    }
+
+    It 'returns false and changes nothing when the value is already set (any key case, spaces)' {
+        $original = @('# my settings', '[WSL2]', 'GuiApplications = false', 'memory=8GB')
+        $lines = ConvertTo-LineList -Line $original
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeFalse
+        @($lines) | Should -Be $original
+    }
+
+    It 'replaces a different value in place, keeping the key spelling and spacing' {
+        $lines = ConvertTo-LineList -Line @('[wsl2]', 'memory=8GB', 'GUIApplications = true', 'swap=0')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[wsl2]', 'memory=8GB', 'GUIApplications = false', 'swap=0')
+    }
+
+    It 'inserts a missing key after the last line of its section, before blank lines and the next section' {
+        $lines = ConvertTo-LineList -Line @('[wsl2]', 'memory=8GB', '', '[general]', 'a=b')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[wsl2]', 'memory=8GB', 'guiApplications=false', '', '[general]', 'a=b')
+    }
+
+    It 'matches a section header with spaces and another case' {
+        $lines = ConvertTo-LineList -Line @(' [ Wsl2 ] ', 'memory=4GB')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @(' [ Wsl2 ] ', 'memory=4GB', 'guiApplications=false')
+    }
+
+    It 'leaves the same key in another section alone' {
+        $lines = ConvertTo-LineList -Line @('[general]', 'guiApplications=true')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[general]', 'guiApplications=true', '', '[wsl2]', 'guiApplications=false')
+    }
+
+    It 'keeps comments in the section' {
+        $lines = ConvertTo-LineList -Line @('# top', '[wsl2]', '# keep me', 'memory=4GB', '; and me')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'swapFile' -Value 'D:\\WSL\\swap.vhdx' | Should -BeTrue
+        @($lines) | Should -Be @('# top', '[wsl2]', '# keep me', 'memory=4GB', '; and me', 'swapFile=D:\\WSL\\swap.vhdx')
+    }
+
+    It 'adds to an empty section at the end of the file' {
+        $lines = ConvertTo-LineList -Line @('[wsl2]')
+        Merge-IniSetting -Lines $lines -Section 'wsl2' -Key 'guiApplications' -Value 'false' | Should -BeTrue
+        @($lines) | Should -Be @('[wsl2]', 'guiApplications=false')
+    }
+
+    It 'is idempotent for the Option B keys (doubled backslashes)' {
+        $lines = ConvertTo-LineList
+        $wanted = @(
+            @('wsl2', 'guiApplications', 'false'),
+            @('wsl2', 'swapFile', 'D:\\WSL\\swap.vhdx'),
+            @('wsl2', 'crashDumpFolder', 'D:\\WSL\\crashes'),
+            @('general', 'distributionInstallPath', 'D:\\WSL')
+        )
+        foreach ($item in $wanted) { $null = Merge-IniSetting -Lines $lines -Section $item[0] -Key $item[1] -Value $item[2] }
+        $first = @($lines)
+        foreach ($item in $wanted) {
+            Merge-IniSetting -Lines $lines -Section $item[0] -Key $item[1] -Value $item[2] | Should -BeFalse
+        }
+        @($lines) | Should -Be $first
+        $first | Should -Be @('[wsl2]', 'guiApplications=false', 'swapFile=D:\\WSL\\swap.vhdx', 'crashDumpFolder=D:\\WSL\\crashes', '', '[general]', 'distributionInstallPath=D:\\WSL')
+    }
+}
