@@ -69,7 +69,8 @@ expect_rejected() {
   run_playbook "${vars_file}" >"${log_file}" 2>&1 || rc=$?
   if [[ ${rc} -eq 0 ]]; then
     cat "${log_file}"
-    fail "${label}: the playbook accepted a git_user_name of {{ 7*7 }}"
+    fail "${label}: the playbook accepted a git_user_name of {{ 7*7 }} with ${core_version}" \
+      "(before ansible-core 2.19, an untagged template is rendered before the assert sees it)"
   fi
   if ! grep -q 'TASK \[Check the git identity\]' "${log_file}" ||
     ! grep -q 'git_user_name and git_user_email must be plain text' "${log_file}"; then
@@ -81,6 +82,10 @@ expect_rejected() {
     fail "${label}: the playbook went on past the assert"
   fi
   pass "${label}: rejected by the git identity assert"
+}
+
+ansible_core_version() {
+  ansible-playbook --version | sed -n '1s/.*\[core \([^]]*\)\].*/ansible-core \1/p'
 }
 
 recap_changed() {
@@ -102,7 +107,8 @@ run_inside() {
   check_inside_container
   install_bootstrap_packages
   create_test_user
-  ansible-playbook --version | head -n 1
+  core_version=$(ansible_core_version)
+  printf 'Using %s\n' "${core_version}"
 
   work_dir=$(mktemp -d)
   # The Windows script runs a copy of the playbook too (payload\), never the download folder.
