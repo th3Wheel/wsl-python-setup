@@ -1,0 +1,245 @@
+---
+# Linux side of the one-command WSL Python setup.
+#
+# Installs the tooling from wsl-python-setup.md (sections 1.5 to 3.2) for one
+# Linux user: base packages, ~/code, uv (through pipx), ruff and ty as uv tools,
+# uv-managed CPython, bash completion and, optionally, a git identity.
+#
+# Run it as root inside the distro (Install-WslPython.ps1 does this for you):
+#   ANSIBLE_PIPELINING=1 ansible-playbook wsl-python.yml -e @vars.yml
+# or, as your own user:
+#   sudo ansible-playbook wsl-python.yml -e target_user=yourname
+#
+# In a vars file, tag git_user_name and git_user_email with !unsafe (see
+# vars.example.yml) so Ansible never treats them as templates.
+#
+# Safe to run again: a second run reports changed=0.
+# Needs ansible-core 2.16 or later; builtin modules only, no collections.
+
+- name: Set up Python tooling with uv, ruff and ty in WSL
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars:
+    ansible_pipelining: true
+    # target_user has no default: pass it with -e (the vars file sets it).
+    python_versions: ["3.14", "3.15"]
+    python_default: "3.14"
+    wsl_default_user: true
+    base_packages:
+      - pipx
+      - build-essential
+      - curl
+      - wget
+      - git
+      - ca-certificates
+    git_user_name: ""
+    git_user_email: ""
+    git_identity: >-
+      {{
+        [
+          {'key': 'user.name', 'value': git_user_name},
+          {'key': 'user.email', 'value': git_user_email}
+        ]
+        | rejectattr('value', 'equalto', '')
+        | list
+      }}
+
+  tasks:
+    - name: Check the Ansible version
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full is version('2.16', '>=')
+        fail_msg: >-
+          This playbook needs ansible-core 2.16 or later, and this is
+          {{ ansible_version.full }}. Debian 12 ships 2.14: use Debian 13, or
+          install a newer ansible-core with pipx.
+        quiet: true
+
+    - name: Check the variables
+      ansible.builtin.assert:
+        that:
+          - target_user is defined
+          - target_user | length > 0
+          - python_versions | length > 0
+          - python_default in python_versions
+        fail_msg: >-
+          target_user must be set (for example -e target_user=yourname),
+          python_versions must not be empty, and python_default must be one of
+          python_versions.
+        quiet: true
+
+    # Defence in depth only: this check does not prevent template injection.
+    # A value that is not tagged !unsafe is rendered before this check runs.
+    # The real protection is that only Install-WslPython.ps1 writes vars.yml,
+    # with the git values tagged !unsafe, inside the locked folder (and it
+    # refuses { } % in them). This check only catches stray braces in a vars
+    # file you wrote yourself and tagged !unsafe.
+    - name: Check the git identity
+      ansible.builtin.assert:
+        that:
+          - git_user_name is string
+          - git_user_email is string
+          - git_user_name is not search('[{}]')
+          - git_user_email is not search('[{}]')
+        fail_msg: >-
+          git_user_name and git_user_email must be plain text without
+          { or } characters.
+        quiet: true
+
+    - name: Look up the target user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ target_user }}"
+        fail_key: false
+
+    - name: Check the target user exists
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_passwd[target_user] is not none
+        fail_msg: >-
+          Linux user {{ target_user }} does not exist. Create it first
+          (useradd --create-home --shell /bin/bash --groups sudo {{ target_user }}).
+        quiet: true
+
+    - name: Remember the home folder of the target user
+      ansible.builtin.set_fact:
+        user_home: "{{ ansible_facts.getent_passwd[target_user][4] }}"
+
+    - name: Update the package lists and upgrade installed packages
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: safe
+
+    - name: Install base packages
+      ansible.builtin.apt:
+        name: "{{ base_packages }}"
+        state: present
+
+    - name: Ensure /etc/wsl.conf has a [user] section
+      ansible.builtin.lineinfile:
+        path: /etc/wsl.conf
+        line: "[user]"
+        create: true
+        mode: "0644"
+        owner: root
+        group: root
+      when: wsl_default_user | bool
+
+    - name: Make the target user the WSL default user
+      ansible.builtin.lineinfile:
+        path: /etc/wsl.conf
+        regexp: '^\s*default\s*='
+        line: "default={{ target_user }}"
+        insertafter: '^\[user\]'
+      when: wsl_default_user | bool
+
+    - name: User-level setup
+      become: true
+      become_user: "{{ target_user }}"
+      vars:
+        uv_bin: "{{ user_home }}/.local/bin/uv"
+      block:
+        # Created up front so Ansible doesn't warn about making it itself.
+        - name: Create the Ansible temp folder of the target user
+          ansible.builtin.file:
+            path: "{{ user_home }}/.ansible/tmp"
+            state: directory
+            mode: "0700"
+
+        - name: Create the code folder
+          ansible.builtin.file:
+            path: "{{ user_home }}/code"
+            state: directory
+            mode: "0755"
+
+        - name: Install uv with pipx
+          ansible.builtin.command:
+            argv: [pipx, install, uv]
+            creates: "{{ uv_bin }}"
+
+        - name: Add ~/.local/bin to PATH in the shell profile
+          ansible.builtin.command:
+            argv: [pipx, ensurepath]
+          register: pipx_ensurepath
+          changed_when: "'Success! Added' in pipx_ensurepath.stdout"
+
+        - name: Install ruff and ty as uv tools
+          ansible.builtin.command:
+            argv: ["{{ uv_bin }}", tool, install, "{{ item }}"]
+            creates: "{{ user_home }}/.local/bin/{{ item }}"
+          loop: [ruff, ty]
+
+        - name: Install the Python versions with uv
+          ansible.builtin.command:
+            argv: "{{ [uv_bin, 'python', 'install'] + python_versions }}"
+          register: uv_python_install
+          changed_when: >-
+            'Installed' in (uv_python_install.stdout + uv_python_install.stderr)
+
+        - name: Put python and python3 on PATH for the default version
+          ansible.builtin.command:
+            argv: ["{{ uv_bin }}", python, install, "{{ python_default }}", --default]
+          register: uv_python_default
+          changed_when: >-
+            'Installed' in (uv_python_default.stdout + uv_python_default.stderr)
+
+        - name: Put ~/.local/bin first on PATH and turn on uv completion
+          ansible.builtin.blockinfile:
+            path: "{{ user_home }}/.bashrc"
+            marker: "# {mark} uv completion (managed by wsl-python.yml)"
+            create: true
+            mode: "0644"
+            # ~/.local/bin goes FIRST on PATH (pipx ensurepath appends it last),
+            # so uv's python and python3 win over /usr/bin in every bash shell.
+            block: |
+              _wslpy_bin="$HOME/.local/bin"
+              _wslpy_path=":$PATH:"
+              while case "$_wslpy_path" in *":$_wslpy_bin:"*) true ;; *) false ;; esac; do
+                _wslpy_path="${_wslpy_path%%":$_wslpy_bin:"*}:${_wslpy_path#*":$_wslpy_bin:"}"
+              done
+              _wslpy_path="${_wslpy_path#:}"
+              _wslpy_path="${_wslpy_path%:}"
+              export PATH="$_wslpy_bin${_wslpy_path:+:$_wslpy_path}"
+              unset _wslpy_bin _wslpy_path
+              command -v uv >/dev/null 2>&1 && eval "$(uv generate-shell-completion bash)"
+              command -v uvx >/dev/null 2>&1 && eval "$(uvx --generate-shell-completion bash)"
+
+        - name: Read the current git identity
+          ansible.builtin.command:
+            argv: [git, config, --global, --get, "{{ item.key }}"]
+          loop: "{{ git_identity }}"
+          loop_control:
+            label: "{{ item.key }}"
+          register: git_current
+          changed_when: false
+          failed_when: git_current.rc not in [0, 1]
+
+        - name: Set the git identity
+          ansible.builtin.command:
+            argv: [git, config, --global, "{{ item.item.key }}", "{{ item.item.value }}"]
+          loop: "{{ git_current.results }}"
+          loop_control:
+            label: "{{ item.item.key }}"
+          when: item.stdout != item.item.value
+          changed_when: true
+
+        - name: Read the installed versions
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - ["{{ uv_bin }}", --version]
+            - ["{{ user_home }}/.local/bin/ruff", --version]
+            - ["{{ user_home }}/.local/bin/ty", --version]
+            - ["{{ uv_bin }}", python, list, --only-installed]
+          loop_control:
+            label: "{{ item[0] | basename }}"
+          register: tool_versions
+          changed_when: false
+
+    - name: Show the installed versions
+      ansible.builtin.debug:
+        msg: "{{ tool_versions.results | map(attribute='stdout_lines') | flatten }}"
