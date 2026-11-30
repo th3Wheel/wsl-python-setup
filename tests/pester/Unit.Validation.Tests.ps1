@@ -262,11 +262,41 @@ Describe 'Protect-WslRoot refuses a drive root before any change' -Tag 'Unit' {
         Mock Test-WslRootLocked { return $true }
     }
 
-    It 'throws for <Root>' -Skip:(-not (Test-WindowsHost)) -ForEach @(@{ Root = 'Z:\' }, @{ Root = 'Z:' }) {
-        { Protect-WslRoot -Path $Root } | Should -Throw -ExpectedMessage '*drive root*'
+    It 'throws for the drive root <Root>' -Skip:(-not (Test-WindowsHost)) -ForEach @(@{ Root = 'Z:\' }) {
+        { Protect-WslRoot -Path $Root } | Should -Throw -ExpectedMessage '*is a drive root*'
         Should -Invoke New-LockedDirectory -Times 0 -Exactly
         Should -Invoke Set-Acl -Times 0 -Exactly
         Should -Invoke New-Item -Times 0 -Exactly
+    }
+
+    It 'sees -WslRoot D: as the drive root D:\ once Resolve-SetupSetting has normalised it' -Skip:(-not (Test-WindowsHost)) {
+        $given = Get-GivenParameter -Override @{ Option = 'B'; WslRoot = 'D:' }
+        $s = Resolve-SetupSetting -Bound @{ Option = $true; WslRoot = $true } -Given $given -Ask $false
+        $s.WslRoot | Should -BeExactly 'D:\'
+        { Protect-WslRoot -Path $s.WslRoot } | Should -Throw -ExpectedMessage '*is a drive root*'
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
+        Should -Invoke Set-Acl -Times 0 -Exactly
+        Should -Invoke New-Item -Times 0 -Exactly
+    }
+}
+
+# No Set-Acl mock here (it exists only on Windows): the path is refused by pattern before
+# Get-PathAttribute, the first call that looks at the drive, so this runs on any host, Z: or no Z:.
+Describe 'Protect-WslRoot refuses a drive-relative path before any change' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        Mock New-Item {}
+        Mock New-LockedDirectory {}
+        Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
+        Mock Get-PathAttribute { return $null }
+        Mock Test-WslRootLocked { return $true }
+    }
+
+    It 'throws for <Root>' -ForEach @(@{ Root = 'Z:' }, @{ Root = 'Z:foo' }, @{ Root = 'z:WSL\Debian' }) {
+        { Protect-WslRoot -Path $Root } | Should -Throw -ExpectedMessage '*is relative to the current folder of drive*'
+        Should -Invoke Get-PathAttribute -Times 0 -Exactly
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
     }
 }
 

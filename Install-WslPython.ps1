@@ -797,6 +797,11 @@ function Protect-WslRoot {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $Path)
+    # X: or X:foo means "the current folder on drive X", whatever that is right now: refuse it before
+    # GetFullPath or any other path call resolves it to a folder nobody chose.
+    if ($Path -match '^[A-Za-z]:(?![\\/])') {
+        throw "WslRoot $Path is relative to the current folder of drive $($Path.Substring(0, 2)). Use a full path such as $($Path.Substring(0, 2))\WSL."
+    }
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
     if ($full -eq ([string][IO.Path]::GetPathRoot($Path)).TrimEnd('\', '/')) {
         throw "WslRoot $Path is a drive root. Use a folder such as ${Path}WSL, so the setup doesn't change the permissions of the whole drive."
