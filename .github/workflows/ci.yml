@@ -108,7 +108,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # A throwaway container: the test installs packages and creates the user "tester".
-    container: debian:trixie
+    # Multi-arch index digest of debian:trixie as published on 2026-11-24. Keep it equal to the
+    # default image in tests/ansible/run-in-container.sh, and bump both on purpose, in their own commit.
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,12 +131,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned uv
+      # pip checks the wheel against the sha256 hashes in .github/requirements/uv.txt (from PyPI).
+      # Only uv and uvx go on PATH, not the venv's python.
+      - name: Install pinned uv (hash-checked)
         shell: bash
         run: |
           set -euo pipefail
-          pipx install 'uv==0.13.9'
-          uv --version
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary=:all: --no-deps -r .github/requirements/uv.txt
+          mkdir -p "$RUNNER_TEMP/uv-bin"
+          ln -s "$RUNNER_TEMP/uv-venv/bin/uv" "$RUNNER_TEMP/uv-venv/bin/uvx" "$RUNNER_TEMP/uv-bin/"
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv-bin/uv" --version
 
       - name: Run ansible-lint
         shell: bash
