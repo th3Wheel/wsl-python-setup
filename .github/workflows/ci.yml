@@ -1,0 +1,145 @@
+# Tests for Install-WslPython. See TESTING.md for what each job proves and what it can't.
+# GitHub's Windows runners have no WSL 2, so no job here installs WSL, reboots or resumes:
+# that part is only proven by docs/vm-test-checklist.md.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  psscriptanalyzer:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Save pinned PowerShell modules
+        shell: pwsh
+        run: ./.github/scripts/Save-TestModule.ps1 -Path "$env:RUNNER_TEMP\modules"
+
+      - name: Run PSScriptAnalyzer (fails on Error and Warning)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0
+          $results = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
+          $results | Format-Table -AutoSize -Wrap -Property Severity, RuleName, ScriptName, Line, Message | Out-String -Width 250
+          $blocking = @($results | Where-Object -FilterScript { $_.Severity -in 'Error', 'Warning', 'ParseError' })
+          foreach ($item in $blocking) {
+            $file = Resolve-Path -LiteralPath $item.ScriptPath -Relative
+            $message = ($item.Message -replace '\r?\n', ' ')
+            Write-Output "::error file=$file,line=$($item.Line)::$($item.RuleName): $message"
+          }
+          Write-Output ('{0} findings, {1} of them Error or Warning.' -f $results.Count, $blocking.Count)
+          if ($blocking.Count -gt 0) { exit 1 }
+
+  pester:
+    name: Pester (${{ matrix.label }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: powershell
+            label: Windows PowerShell 5.1
+            artifact: pester-windows-powershell
+          - shell: pwsh
+            label: PowerShell 7
+            artifact: pester-powershell-7
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Save pinned PowerShell modules
+        shell: pwsh
+        run: ./.github/scripts/Save-TestModule.ps1 -Path "$env:RUNNER_TEMP\modules"
+
+      - name: Show PowerShell version
+        run: $PSVersionTable | Format-Table -AutoSize | Out-String
+
+      - name: Unit tests
+        run: |
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          $null = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\results" -Force
+          .\tests\pester\Invoke-PesterSuite.ps1 -Tag Unit -OutputPath "$env:RUNNER_TEMP\results\unit.xml"
+
+      # Changes ACLs of throwaway folders under RUNNER_TEMP and registers a throwaway scheduled task.
+      # Safe here because the runner is discarded after the job. Never run this tag on your own PC.
+      - name: WindowsIntegration tests (CI runner only)
+        if: ${{ !cancelled() }}
+        run: |
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          $null = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\results" -Force
+          .\tests\pester\Invoke-PesterSuite.ps1 -Tag WindowsIntegration -OutputPath "$env:RUNNER_TEMP\results\windows-integration.xml"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  playbook-debian:
+    name: Playbook on Debian trixie
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A throwaway container: the test installs packages and creates the user "tester".
+    container: debian:trixie
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the playbook twice and check the result
+        shell: bash
+        run: bash tests/ansible/run-in-container.sh
+
+  ansible-lint:
+    name: ansible-lint (production profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned ansible-lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/ansible-lint"
+          "${RUNNER_TEMP}/ansible-lint/bin/python" -m pip install --disable-pip-version-check \
+            'ansible-lint==26.11.1' 'ansible-core==2.19.15'
+          "${RUNNER_TEMP}/ansible-lint/bin/ansible-lint" --version
+
+      - name: Run ansible-lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ansible-lint/bin/ansible-lint" --offline --profile production ansible/
