@@ -194,6 +194,8 @@ jobs:
 
       # --with puts the same pinned shellcheck on actionlint's PATH, so the run: blocks are checked
       # with it rather than with whatever shellcheck the runner image has.
+      # actionlint-py is published only as an sdist: uvx builds it, and its build step downloads the
+      # actionlint release from GitHub and checks it against a sha256 that the package carries.
       - name: Run actionlint on .github/workflows
         shell: bash
         run: |

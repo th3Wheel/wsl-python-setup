@@ -132,6 +132,8 @@ These need **PowerShell 7** (`pwsh`). If it isn't installed, install it yourself
    uvx --from 'actionlint-py==1.7.12.25' --with 'shellcheck-py==0.11.0.1' actionlint
    ```
 
+   `actionlint-py` is published only as a source package: uvx builds it, and its build step downloads the actionlint release from GitHub and checks it against a sha256 that the package carries.
+
 ## Run CI from VS Code
 
 CI is [.github/workflows/ci.yml](.github/workflows/ci.yml). It runs on every pull request (to any branch, so stacked PRs are covered), on pushes to `main`, and on demand.
