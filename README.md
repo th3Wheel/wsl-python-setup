@@ -56,6 +56,7 @@ For an unattended run, use an elevated PowerShell in this folder (or pass the sa
 | `-GitUserEmail` | empty (skip) | `git config --global user.email`; no `{ } %` |
 | `-UseDefaults` | off | Don't ask; use your parameters, then last run's choices, then the defaults |
 | `-Resume` | off | Carry on with the saved choices (the reboot task uses it) |
+| `-DryRun` | off | Print the settings from your parameters and the defaults, then stop before changing anything (CI uses it; see [TESTING.md](TESTING.md)) |
 
 Every run saves your choices; the next run offers them as its defaults (parameters you pass still win).
 
@@ -120,9 +121,12 @@ rmdir /s /q "<path>"
 
 `<path>` is the full path from the `WARN` line, for example `C:\Program Files\WslPythonSetup.untrusted-20261130105554`.
 
-## Lint it yourself
+## Testing
 
-On Windows: `Install-PSResource PSScriptAnalyzer`, then `Invoke-ScriptAnalyzer -Path .\Install-WslPython.ps1 -Settings .\PSScriptAnalyzerSettings.psd1`. (It wasn't run when this was written: the PowerShell Gallery was out of reach there.) The playbook passes `ansible-lint --profile production`.
+> [!WARNING]
+> Don't run the setup on a real PC until CI is green and the [VM checklist](docs/vm-test-checklist.md) has passed on a throwaway VM.
+
+[TESTING.md](TESTING.md) explains what is tested where: static checks and Pester unit tests (safe on any PC), Windows integration tests and a Debian container run of the playbook (GitHub Actions only), and the real WSL install, reboot and resume (the VM checklist). It also lists the exact commands that are safe to run on your own PC.
 
 ## What it doesn't do
 
