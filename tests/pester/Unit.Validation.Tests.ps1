@@ -1,0 +1,316 @@
+#Requires -Version 5.1
+# Unit tests: safe on any machine. Nothing here touches files outside TestDrive, ACLs, tasks or WSL.
+Set-StrictMode -Version Latest
+
+BeforeDiscovery {
+    # -Skip below calls Test-WindowsHost while Pester discovers the tests, before any BeforeAll runs.
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+}
+
+BeforeAll {
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+    . (Get-SetupScriptPath)
+}
+
+Describe 'Test-SetupSetting' -Tag 'Unit' {
+    It 'accepts a valid Option A setting' {
+        Test-SetupSetting -Settings (Get-TestSetting) | Should -BeTrue
+    }
+
+    It 'accepts a valid Option B setting' {
+        $settings = Get-TestSetting -Override @{ Option = 'B'; WslRoot = 'D:\WSL' }
+        Test-SetupSetting -Settings $settings | Should -BeTrue
+    }
+
+    Context 'Linux user name' {
+        It 'accepts <Name>' -ForEach @(
+            @{ Name = 'tester' }
+            @{ Name = '_svc' }
+            @{ Name = 'a' }
+            @{ Name = 'a-b_c1' }
+            @{ Name = ('a' * 32) }
+        ) {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ LinuxUser = $Name }) | Should -BeTrue
+        }
+
+        It 'rejects <Name>' -ForEach @(
+            @{ Name = 'Tester' }
+            @{ Name = '1tester' }
+            @{ Name = '-tester' }
+            @{ Name = 'te ster' }
+            @{ Name = 'te;ster' }
+            @{ Name = 'x$(id)' }
+            @{ Name = '' }
+            @{ Name = ('a' * 33) }
+            @{ Name = "tester`n" }
+        ) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ LinuxUser = $Name }) } |
+                Should -Throw -ExpectedMessage '*Linux user name*'
+        }
+    }
+
+    Context 'Python versions' {
+        It 'accepts <Versions> with default <Default>' -ForEach @(
+            @{ Versions = @('3.14'); Default = '3.14' }
+            @{ Versions = @('3.14', '3.15'); Default = '3.15' }
+            @{ Versions = @('3.9', '3.13'); Default = '3.9' }
+        ) {
+            $settings = Get-TestSetting -Override @{ PythonVersions = [string[]]$Versions; DefaultPython = $Default }
+            Test-SetupSetting -Settings $settings | Should -BeTrue
+        }
+
+        It 'rejects version <Bad>' -ForEach @(
+            @{ Bad = '3' }
+            @{ Bad = '3.' }
+            @{ Bad = '3.100' }
+            @{ Bad = '3.14.1' }
+            @{ Bad = '2.7' }
+            @{ Bad = '4.0' }
+            @{ Bad = '3.x' }
+            @{ Bad = '3.14;id' }
+        ) {
+            $settings = Get-TestSetting -Override @{ PythonVersions = [string[]]@('3.14', $Bad) }
+            { Test-SetupSetting -Settings $settings } | Should -Throw -ExpectedMessage "*Python version '$Bad'*"
+        }
+
+        It 'rejects an empty version list' {
+            $settings = Get-TestSetting -Override @{ PythonVersions = [string[]]@() }
+            { Test-SetupSetting -Settings $settings } | Should -Throw -ExpectedMessage '*at least one*'
+        }
+
+        It 'rejects a default that is not in the list' {
+            $settings = Get-TestSetting -Override @{ PythonVersions = [string[]]@('3.14'); DefaultPython = '3.15' }
+            { Test-SetupSetting -Settings $settings } | Should -Throw -ExpectedMessage '*must be one of PythonVersions*'
+        }
+    }
+
+    Context 'git fields' {
+        It 'accepts git user.name <Value>' -ForEach @(
+            @{ Value = '' }
+            @{ Value = "Tester O'Test" }
+            @{ Value = "T$([char]0x00EB)ster $([char]0x00DC)nicode" }
+        ) {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ GitUserName = $Value }) | Should -BeTrue
+        }
+
+        It 'rejects git user.name <Label>' -ForEach @(
+            @{ Label = 'with a Jinja template'; Value = '{{ 7*7 }}' }
+            @{ Label = 'with a brace'; Value = 'a}b' }
+            @{ Label = 'with a percent sign'; Value = '50%' }
+            @{ Label = 'with a line break'; Value = "line`nbreak" }
+            @{ Label = 'with a tab'; Value = "tab`there" }
+        ) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ GitUserName = $Value }) } |
+                Should -Throw -ExpectedMessage '*Git user name*'
+        }
+
+        It 'accepts git user.email <Value>' -ForEach @(
+            @{ Value = '' }
+            @{ Value = 'tester@example.invalid' }
+            @{ Value = 'te.st+ci@sub.example.invalid' }
+        ) {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ GitUserEmail = $Value }) | Should -BeTrue
+        }
+
+        It 'rejects git user.email <Value>' -ForEach @(
+            @{ Value = 'tester' }
+            @{ Value = 'a@b@c' }
+            @{ Value = 'te ster@example.invalid' }
+            @{ Value = '{{x}}@example.invalid' }
+            @{ Value = 'a%b@example.invalid' }
+            @{ Value = "tester@example.invalid`n" }
+        ) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ GitUserEmail = $Value }) } |
+                Should -Throw -ExpectedMessage '*email*'
+        }
+    }
+
+    Context 'WslRoot (Option B)' {
+        It 'accepts <Root>' -ForEach @(
+            @{ Root = 'D:\WSL' }
+            @{ Root = 'e:\Dev Drive\WSL' }
+            @{ Root = 'D:\' }
+        ) {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = $Root }) | Should -BeTrue
+        }
+
+        It 'rejects <Root>' -ForEach @(
+            @{ Root = '' }
+            @{ Root = 'WSL' }
+            @{ Root = 'D:WSL' }
+            @{ Root = '\\server\share\WSL' }
+            @{ Root = 'D:\a"b' }
+            @{ Root = 'D:\a*b' }
+            @{ Root = 'D:\a:b' }
+            @{ Root = 'D:\a|b' }
+            @{ Root = "D:\a`tb" }
+        ) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = $Root }) } |
+                Should -Throw -ExpectedMessage '*WslRoot*'
+        }
+
+        It 'ignores WslRoot for Option A' {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'A'; WslRoot = 'not a path' }) | Should -BeTrue
+        }
+    }
+
+    Context 'a trailing line break (regex $ would let it through)' {
+        It 'rejects <Key> with a trailing line break' -ForEach @(
+            @{ Key = 'Option'; Value = "A`n" }
+            @{ Key = 'DevDriveLetter'; Value = "D`n" }
+            @{ Key = 'DistroName'; Value = "Debian`n" }
+            @{ Key = 'LinuxUser'; Value = "tester`n" }
+            @{ Key = 'DefaultPython'; Value = "3.14`n" }
+            @{ Key = 'PythonVersions'; Value = [string[]]@('3.14', "3.15`n") }
+            @{ Key = 'GitUserEmail'; Value = "tester@example.invalid`n" }
+        ) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ $Key = $Value }) } | Should -Throw
+        }
+
+        It 'rejects a WslRoot with a trailing line break' {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = "D:\WSL`n" }) } | Should -Throw
+        }
+    }
+
+    Context 'option, drive letter and distribution' {
+        It 'rejects option <Value>' -ForEach @(@{ Value = 'C' }, @{ Value = 'a' }, @{ Value = '' }) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = $Value }) } | Should -Throw -ExpectedMessage '*Option*'
+        }
+
+        It 'rejects drive letter <Value>' -ForEach @(@{ Value = 'DD' }, @{ Value = '1' }, @{ Value = '' }) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ DevDriveLetter = $Value }) } | Should -Throw -ExpectedMessage '*Dev Drive letter*'
+        }
+
+        It 'accepts distribution <Value>' -ForEach @(@{ Value = 'Debian' }, @{ Value = 'Ubuntu-24.04' }, @{ Value = 'my.distro_1' }) {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ DistroName = $Value }) | Should -BeTrue
+        }
+
+        It 'rejects distribution <Value>' -ForEach @(@{ Value = '' }, @{ Value = '-x' }, @{ Value = 'De bian' }, @{ Value = 'a/b' }, @{ Value = 'Debian;calc' }) {
+            { Test-SetupSetting -Settings (Get-TestSetting -Override @{ DistroName = $Value }) } | Should -Throw -ExpectedMessage '*Distribution name*'
+        }
+    }
+}
+
+Describe 'Parameter validation matches the runtime checks' -Tag 'Unit' {
+    BeforeAll {
+        $tokens = $null
+        $errors = $null
+        $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile((Get-SetupScriptPath), [ref]$tokens, [ref]$errors)
+        $script:ParseErrors = $errors
+
+        function Get-ParameterPattern {
+            [CmdletBinding()]
+            [OutputType([string])]
+            param([Parameter(Mandatory)] [string] $Name)
+            $parameter = $script:Ast.ParamBlock.Parameters | Where-Object -FilterScript { $_.Name.VariablePath.UserPath -eq $Name }
+            $attribute = $parameter.Attributes | Where-Object -FilterScript { $_.TypeName.Name -eq 'ValidatePattern' }
+            return [string]$attribute.PositionalArguments[0].Value
+        }
+
+        function Get-ScriptConstant {
+            [CmdletBinding()]
+            [OutputType([string])]
+            param([Parameter(Mandatory)] [string] $Name)
+            $target = '$script:' + $Name
+            $assignment = $script:Ast.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                    $node.Left.Extent.Text -eq $target
+                }, $false) | Select-Object -First 1
+            return [string]$assignment.Right.Expression.Value
+        }
+    }
+
+    It 'parses without errors' {
+        $script:ParseErrors.Count | Should -Be 0
+    }
+
+    It '<Parameter> uses the same pattern as $script:<Constant>' -ForEach @(
+        @{ Parameter = 'LinuxUser'; Constant = 'UserNamePattern' }
+        @{ Parameter = 'DistroName'; Constant = 'DistroPattern' }
+        @{ Parameter = 'DefaultPython'; Constant = 'PythonPattern' }
+    ) {
+        $expected = Get-ScriptConstant -Name $Constant
+        $expected | Should -Not -BeNullOrEmpty
+        Get-ParameterPattern -Name $Parameter | Should -BeExactly $expected
+    }
+
+    It 'anchors every ValidatePattern with \z, not $' {
+        $patterns = @($script:Ast.ParamBlock.Parameters.Attributes |
+                Where-Object -FilterScript { $_.TypeName.Name -eq 'ValidatePattern' } |
+                ForEach-Object -Process { [string]$_.PositionalArguments[0].Value })
+        $patterns.Count | Should -BeGreaterThan 0
+        foreach ($pattern in $patterns) { $pattern | Should -BeLike '*\z' }
+    }
+
+    It 'no longer needs #Requires -RunAsAdministrator, but checks elevation at run time' {
+        $script:Ast.ScriptRequirements.IsElevationRequired | Should -BeFalse
+        $script:Ast.EndBlock.Extent.Text | Should -Match 'if \(-not \(Test-Administrator\)\)'
+    }
+}
+
+Describe 'Protect-WslRoot refuses a drive root before any change' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        # Every call that could change something is mocked, so a regression can't touch a real drive.
+        Mock Set-Acl {}
+        Mock New-Item {}
+        Mock New-LockedDirectory {}
+        Mock Reset-InheritedAcl {}
+        Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
+        Mock Get-PathAttribute { return $null }
+        Mock Test-WslRootLocked { return $true }
+    }
+
+    It 'throws for the drive root <Root>' -Skip:(-not (Test-WindowsHost)) -ForEach @(@{ Root = 'Z:\' }) {
+        { Protect-WslRoot -Path $Root } | Should -Throw -ExpectedMessage '*is a drive root*'
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
+        Should -Invoke Set-Acl -Times 0 -Exactly
+        Should -Invoke New-Item -Times 0 -Exactly
+    }
+
+    It 'sees -WslRoot D: as the drive root D:\ once Resolve-SetupSetting has normalised it' -Skip:(-not (Test-WindowsHost)) {
+        $given = Get-GivenParameter -Override @{ Option = 'B'; WslRoot = 'D:' }
+        $s = Resolve-SetupSetting -Bound @{ Option = $true; WslRoot = $true } -Given $given -Ask $false
+        $s.WslRoot | Should -BeExactly 'D:\'
+        { Protect-WslRoot -Path $s.WslRoot } | Should -Throw -ExpectedMessage '*is a drive root*'
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
+        Should -Invoke Set-Acl -Times 0 -Exactly
+        Should -Invoke New-Item -Times 0 -Exactly
+    }
+}
+
+# No Set-Acl mock here (it exists only on Windows): the path is refused by pattern before
+# Get-PathAttribute, the first call that looks at the drive, so this runs on any host, Z: or no Z:.
+Describe 'Protect-WslRoot refuses a drive-relative path before any change' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        Mock New-Item {}
+        Mock New-LockedDirectory {}
+        Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
+        Mock Get-PathAttribute { return $null }
+        Mock Test-WslRootLocked { return $true }
+    }
+
+    It 'throws for <Root>' -ForEach @(@{ Root = 'Z:' }, @{ Root = 'Z:foo' }, @{ Root = 'z:WSL\Debian' }) {
+        { Protect-WslRoot -Path $Root } | Should -Throw -ExpectedMessage '*is relative to the current folder of drive*'
+        Should -Invoke Get-PathAttribute -Times 0 -Exactly
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-ProtectedFolderAcl (in memory only)' -Tag 'Unit' {
+    It 'builds a protected ACL with full control for the given SIDs and the given owner' -Skip:(-not (Test-WindowsHost)) {
+        $acl = Get-LockedFolderAcl
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be 'S-1-5-32-544'
+        $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        @($rules | ForEach-Object -Process { $_.IdentityReference.Value } | Sort-Object) | Should -Be @('S-1-5-18', 'S-1-5-32-544')
+        foreach ($rule in $rules) {
+            $rule.AccessControlType | Should -Be 'Allow'
+            $rule.FileSystemRights | Should -Be 'FullControl'
+            $rule.InheritanceFlags | Should -Be 'ContainerInherit, ObjectInherit'
+        }
+    }
+}
