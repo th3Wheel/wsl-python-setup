@@ -11,6 +11,9 @@ This PC is the owner's real Windows machine. Never run, or suggest running here:
 - Anything that changes ACLs (`icacls`, `Set-Acl`, `takeown`), scheduled tasks, WSL (`wsl.exe`, `wsl --install`, `wsl --unregister`), Windows features, or that reboots.
 - Anything in an elevated (administrator) terminal.
 - `tests/ansible/run-in-container.sh` without `--docker`.
+- `Set-ExecutionPolicy` at any scope. Where a script won't run under the policy, use `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` as TESTING.md shows; that applies to that one process only.
+- Editing the registry (`reg.exe`, `Set-ItemProperty`/`New-ItemProperty` on `HKLM:` or `HKCU:`, `regedit`).
+- Changing any machine or user setting (environment variables saved with `setx` or `[Environment]::SetEnvironmentVariable` at User or Machine scope, Windows Defender exclusions, policies, services, firewall) to make a test pass.
 
 Those run only on the GitHub Actions runner (push the branch or open a PR) or on the throwaway VM in [docs/vm-test-checklist.md](../docs/vm-test-checklist.md). Don't bypass the guards in `TestHelpers.ps1` or `Invoke-PesterSuite.ps1`. If a step seems to need any of the above, stop and ask.
 
