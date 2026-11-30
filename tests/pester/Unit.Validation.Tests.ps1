@@ -206,10 +206,11 @@ Describe 'Parameter validation matches the runtime checks' -Tag 'Unit' {
             [CmdletBinding()]
             [OutputType([string])]
             param([Parameter(Mandatory)] [string] $Name)
+            $target = '$script:' + $Name
             $assignment = $script:Ast.FindAll({
                     param($node)
                     $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                    $node.Left.Extent.Text -eq ('$script:' + $Name)
+                    $node.Left.Extent.Text -eq $target
                 }, $false) | Select-Object -First 1
             return [string]$assignment.Right.Expression.Value
         }
