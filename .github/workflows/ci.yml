@@ -129,17 +129,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned ansible-lint
+      - name: Install pinned uv
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv "${RUNNER_TEMP}/ansible-lint"
-          "${RUNNER_TEMP}/ansible-lint/bin/python" -m pip install --disable-pip-version-check \
-            'ansible-lint==26.11.1' 'ansible-core==2.19.15'
-          "${RUNNER_TEMP}/ansible-lint/bin/ansible-lint" --version
+          pipx install 'uv==0.13.9'
+          uv --version
 
       - name: Run ansible-lint
         shell: bash
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/ansible-lint/bin/ansible-lint" --offline --profile production ansible/
+          uvx --from 'ansible-lint==26.11.1' --with 'ansible-core==2.19.15' \
+            ansible-lint --offline --profile production ansible/
