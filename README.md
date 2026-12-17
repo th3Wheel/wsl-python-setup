@@ -63,6 +63,13 @@ Every run saves your choices; the next run offers them as its defaults (paramete
 
 `-UseDefaults` still stops for your new Linux password (typed straight into `passwd`). If Debian only registers on its first launch, the script stops and tells you to open Debian once from the Start menu, create your user, then run it again.
 
+### Arguments with special characters
+
+`Install-WslPython.cmd` hands its arguments to `cmd.exe` more than once (once when you start it, again in the administrator window), so:
+
+- Put every argument that holds a space or any of `& | < > ^ ( ) !` in double quotes, for example `Install-WslPython.cmd -GitUserName "Alice & Bob!"`. Unquoted, `cmd.exe` takes `&`, `|`, `<` and `>` as commands or redirections and `^` as an escape before the script sees them.
+- Avoid `%` in arguments and in the path of the folder you run it from. On the way to the administrator window `cmd.exe` replaces `%NAME%` with the value of the environment variable `NAME`, quoted or not, and there is no way to escape that on its command line. The launcher refuses to ask for administrator rights from a folder whose path holds a `%`: move or rename the folder. If an argument really needs a `%` (git names and emails can't hold one anyway), run `Install-WslPython.ps1` from an elevated PowerShell instead.
+
 ## The reboot
 
 A machine without WSL 2 needs one reboot. The script installs WSL, registers a scheduled task named `WslPythonSetup-Resume`, and asks `Reboot now? [Y/n]`. With `-UseDefaults` it never reboots for you: it tells you to reboot when it suits you.
