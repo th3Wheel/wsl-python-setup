@@ -194,6 +194,8 @@ $script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-18532926
 # Rights that let someone change a folder or what's in it: write/append data,
 # write attributes, delete, change permissions, take ownership, GENERIC_ALL, GENERIC_WRITE.
 $script:WriteRightsMask = 0x500D0156
+# The playbook needs ansible-core 2.16 or later (Debian 12 ships 2.14, Debian 13 ships 2.19).
+$script:MinAnsibleCore = [version]'2.16'
 
 #region Output helpers
 
@@ -1476,6 +1478,93 @@ function Install-Distro {
     }
 }
 
+function Get-OsReleaseValue {
+    <#
+    .SYNOPSIS
+        Parses the lines of /etc/os-release into a hashtable (ID, VERSION_ID, PRETTY_NAME, ...), quotes removed.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([AllowEmptyCollection()] [AllowNull()] [string[]] $Line)
+    $values = @{}
+    foreach ($item in @($Line)) {
+        if ([string]$item -match '^\s*([A-Z0-9_]+)=(.*?)\s*$') {
+            $key = $Matches[1]
+            $value = $Matches[2]
+            if ($value -match '^"(.*)"$' -or $value -match "^'(.*)'$") { $value = $Matches[1] }
+            $values[$key] = $value
+        }
+    }
+    return $values
+}
+
+function Get-AptAnsibleCoreVersion {
+    <#
+    .SYNOPSIS
+        Reads the ansible-core version apt would install (major.minor) from 'apt-cache policy ansible-core', or $null.
+    .DESCRIPTION
+        Takes the candidate, else the installed version; ignores an epoch and the Debian revision.
+        $null when apt knows no version (no package lists yet, or no such package).
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param([AllowEmptyCollection()] [AllowNull()] [string[]] $Line)
+    foreach ($label in @('Candidate', 'Installed')) {
+        foreach ($item in @($Line)) {
+            if ([string]$item -match ('^\s*{0}:\s*(?:\d+:)?(\d+)\.(\d+)' -f $label)) {
+                return [version]('{0}.{1}' -f $Matches[1], $Matches[2])
+            }
+        }
+    }
+    return $null
+}
+
+function Assert-DistroAnsibleCore {
+    <#
+    .SYNOPSIS
+        Stops the setup when the distro's apt would install an ansible-core older than the playbook needs.
+    .DESCRIPTION
+        Runs before anything is changed for an existing distro (and right after a new one is
+        installed), so Debian 12 is turned away before .wslconfig, the packages, the Linux
+        user or the password prompt. It asks apt which ansible-core it would install; when
+        apt has no package lists yet, it falls back to the Debian release in /etc/os-release.
+        Only reads: nothing inside the distro is changed.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [pscustomobject] $Settings)
+    $distro = $Settings.DistroName
+    $release = Invoke-DistroCommand -Distro $distro -User 'root' -Command @('cat', '/etc/os-release') -CaptureOutput -AllowFailure
+    $os = Get-OsReleaseValue -Line @($release.Output)
+    $name = [string]$os['PRETTY_NAME']
+    if ($name -eq '') { $name = $distro }
+    $policy = Invoke-DistroCommand -Distro $distro -User 'root' -Command @('env', 'LC_ALL=C', 'apt-cache', 'policy', 'ansible-core') -CaptureOutput -AllowFailure
+    $version = $null
+    if ($policy.ExitCode -eq 0) { $version = Get-AptAnsibleCoreVersion -Line @($policy.Output) }
+
+    if ([string]$os['ID'] -eq 'debian') {
+        $fix = ('Use Debian 13 (trixie): upgrade {0} to trixie, or back it up (wsl --export {0} <file>.tar), remove it (wsl --unregister {0}, which deletes everything in it) ' +
+            'and let the setup install Debian 13. Then run Install-WslPython.cmd again.') -f $distro
+    }
+    else {
+        $fix = 'Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian, and the setup installs it.'
+    }
+    $required = '{0}.{1}' -f $script:MinAnsibleCore.Major, $script:MinAnsibleCore.Minor
+    if ($null -ne $version) {
+        if ($version -ge $script:MinAnsibleCore) {
+            Write-StatusLine -Level OK -Message ('{0} ({1}) offers ansible-core {2}.{3}; the playbook needs {4} or later.' -f $distro, $name, $version.Major, $version.Minor, $required)
+            return
+        }
+        throw ('{0} is {1}, whose apt offers ansible-core {2}.{3}, but the playbook needs {4} or later, so the setup stops here, before it installs packages or creates your Linux user. {5}' -f
+            $distro, $name, $version.Major, $version.Minor, $required, $fix)
+    }
+    $debianMajor = 0
+    if ([string]$os['ID'] -eq 'debian' -and [int]::TryParse([string]$os['VERSION_ID'], [ref]$debianMajor) -and $debianMajor -lt 13) {
+        throw ('{0} is {1}, whose ansible-core is older than the {2} the playbook needs, so the setup stops here, before it installs packages or creates your Linux user. {3}' -f
+            $distro, $name, $required, $fix)
+    }
+    Write-StatusLine -Level INFO -Message ("Could not tell which ansible-core apt will install in {0} ({1}); the playbook checks that it is {2} or later." -f $distro, $name, $required)
+}
+
 function Install-BootstrapPackage {
     <#
     .SYNOPSIS
@@ -1832,7 +1921,14 @@ function Invoke-Setup {
     )
     $total = 9
     Write-Step "[1/$total] WSL platform"
-    if (Install-WslPlatform -IsResume $IsResume) {
+    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume
+    # An existing distro is checked before anything else changes; a new one right after step 4 installs it.
+    $ansibleChecked = $false
+    if (-not $platformNeedsReboot -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+        Assert-DistroAnsibleCore -Settings $Settings
+        $ansibleChecked = $true
+    }
+    if ($platformNeedsReboot) {
         Write-Step "[2/$total] Resume after reboot"
         Register-ResumeTask
         Write-Host ''
@@ -1867,6 +1963,7 @@ function Invoke-Setup {
 
     Write-Step "[4/$total] $($Settings.DistroName)"
     Install-Distro -Settings $Settings
+    if (-not $ansibleChecked) { Assert-DistroAnsibleCore -Settings $Settings }
 
     Write-Step "[5/$total] Bootstrap packages (as root)"
     Install-BootstrapPackage -Settings $Settings
