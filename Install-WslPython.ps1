@@ -21,7 +21,8 @@
     Administrators can read or change (other users can't create anything under
     Program Files, so nobody can plant or swap it beforehand). It holds your saved choices
     (state.json), the Ansible vars file (vars.yml), a log of every run
-    (setup-<timestamp>.log) and a copy of this script and the playbook
+    (setup-<timestamp>.log), the folders Option B created on the way to
+    WslRoot (created-folders.txt) and a copy of this script and the playbook
     (payload\). The resume task and Ansible use that copy, never the folder you
     downloaded. A later run offers the saved choices as its defaults.
     No password ever passes through this script: you type your Linux password
@@ -53,7 +54,9 @@
     Administrators can open it (inheritance off), also when it already exists.
     The folders between the drive root and WslRoot must be real folders (not
     junctions or symbolic links) that only you, SYSTEM, Administrators and
-    TrustedInstaller can change; missing ones are created locked like WslRoot.
+    TrustedInstaller can change; missing ones are created locked like WslRoot,
+    with an INFO line each, and listed with WslRoot in created-folders.txt in
+    the work folder (README, Clean up, says how to undo them).
 
 .PARAMETER DistroName
     WSL distribution to install and set up. Default: Debian.
@@ -184,6 +187,8 @@ $script:PayloadDir = Join-Path -Path $script:StateDir -ChildPath 'payload'
 $script:PayloadScriptPath = Join-Path -Path $script:PayloadDir -ChildPath 'Install-WslPython.ps1'
 $script:PlaybookPath = Join-Path -Path $script:PayloadDir -ChildPath 'ansible\wsl-python.yml'
 $script:TaskName = 'WslPythonSetup-Resume'
+# Folders that Option B created on the way to WslRoot (and WslRoot itself), one per line, so they can be undone.
+$script:CreatedFoldersPath = Join-Path -Path $script:StateDir -ChildPath 'created-folders.txt'
 # \z, not $: in .NET, $ also matches before a final line break, so 'tester`n' would pass.
 $script:UserNamePattern = '(?-i)^[a-z_][a-z0-9_-]{0,31}\z'
 $script:PythonPattern = '^3\.\d{1,2}\z'
@@ -859,8 +864,12 @@ function Assert-WslRootAncestor {
     $allowed = @($script:TrustedSids) + $script:TrustedInstallerSid + $script:CreatorOwnerSid + (Get-CurrentUserSid)
     foreach ($folder in $existing) {
         if (-not (Test-FolderLocked -Path $folder -AllowedSid $allowed)) {
-            throw ("WslRoot $Path is inside $folder, which accounts other than you, SYSTEM and Administrators can change (or which another account owns), so they could swap the folders on the way to WslRoot for links. " +
-                "Use a folder directly on the drive, such as $drive\WSL, or let only you, SYSTEM and Administrators change $folder.")
+            $userSid = Get-CurrentUserSid
+            throw ("WslRoot $Path is inside $folder, which accounts other than you, SYSTEM and Administrators can change (or which another account owns), so they could swap the folders on the way to WslRoot for links. Nothing was changed. " +
+                "Easiest fix: use a folder directly on the drive, such as $drive\WSL. " +
+                "Or, if only you use $folder, lock it the way the setup locks WslRoot (other accounts lose access to everything in it) from an elevated Command Prompt: " +
+                "icacls `"$folder`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *${userSid}:(OI)(CI)F " +
+                "(to undo that later: icacls `"$folder`" /inheritance:e, then icacls `"$folder`" /reset). If it is still refused after that, another account owns it or has its own entry on it: use $drive\WSL.")
         }
     }
 }
@@ -888,6 +897,30 @@ function Test-InheritedAclCurrent {
         return $false
     }
     return $true
+}
+
+function Add-CreatedFolderRecord {
+    <#
+    .SYNOPSIS
+        Notes a folder that Option B created (time, tab, path) in created-folders.txt in the work folder, so it can be found and undone.
+    .DESCRIPTION
+        Does nothing when the work folder doesn't exist (tests). A note that can't be written is a warning,
+        not a reason to stop: the INFO line in the log names the folder too.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Path)
+    $folder = Split-Path -Path $script:CreatedFoldersPath -Parent
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        Write-Verbose -Message "No work folder at $folder, so $Path is not noted."
+        return
+    }
+    $line = '{0}{1}{2}{3}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), "`t", $Path, "`r`n"
+    try {
+        [IO.File]::AppendAllText($script:CreatedFoldersPath, $line, (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
+    }
+    catch {
+        Write-StatusLine -Level WARN -Message "Could not note $Path in $($script:CreatedFoldersPath) ($($_.Exception.Message)); the log names it too."
+    }
 }
 
 function Protect-WslRoot {
@@ -929,11 +962,14 @@ function Protect-WslRoot {
             if ($null -eq $created -or ($created -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not (Test-WslRootLocked -Path $folder)) {
                 throw "$folder was created by someone else at the same moment. Run Install-WslPython.cmd again."
             }
+            Add-CreatedFolderRecord -Path $folder
+            Write-StatusLine -Level INFO -Message "Created $folder on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in $script:CreatedFoldersPath; the README section Clean up says how to undo this."
         }
         New-LockedDirectory -Path $Path -Acl (Get-WslRootAcl)
         if (-not (Test-WslRootLocked -Path $Path)) {
             throw "$Path was created by someone else at the same moment. Run Install-WslPython.cmd again."
         }
+        Add-CreatedFolderRecord -Path $Path
         Write-StatusLine -Level OK -Message "Created $Path; only you, SYSTEM and Administrators can open it."
         return
     }
