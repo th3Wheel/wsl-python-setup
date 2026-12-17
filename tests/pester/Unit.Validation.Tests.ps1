@@ -283,6 +283,35 @@ Describe 'Parameter validation matches the runtime checks' -Tag 'Unit' {
     }
 }
 
+Describe 'Wait-ResumeWindow' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+    }
+
+    It 'waits for Enter in a resumed run' {
+        Mock Read-Host { return '' }
+        Wait-ResumeWindow -IsResume $true
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { $Prompt -eq 'Press Enter to close this window' }
+    }
+
+    It 'does not wait in a normal run (the launcher pauses itself)' {
+        Mock Read-Host { return '' }
+        Wait-ResumeWindow -IsResume $false
+        Should -Invoke Read-Host -Times 0 -Exactly
+    }
+
+    It 'still lets the script exit when there is no console to read from' {
+        Mock Read-Host { throw 'no console' }
+        { Wait-ResumeWindow -IsResume $true } | Should -Not -Throw
+    }
+
+    It 'is called right before the final exit and before each early exit' {
+        $text = (Get-Content -LiteralPath (Get-SetupScriptPath) -Raw) -replace "`r`n", "`n"
+        $text | Should -Match 'Wait-ResumeWindow -IsResume \$Resume\.IsPresent\nexit \$exitCode\n'
+        ([regex]::Matches($text, '(?m)^\s*Wait-ResumeWindow -IsResume \$Resume\.IsPresent\n\s*exit 1$')).Count | Should -Be 2
+    }
+}
+
 Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
     BeforeAll {
         $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
