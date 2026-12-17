@@ -47,7 +47,7 @@ For an unattended run, use an elevated PowerShell in this folder (or pass the sa
 | --- | --- | --- |
 | `-Option A\|B` | last run's choice, else asked (A with `-UseDefaults`) | A = no Dev Drive, B = Dev Drive |
 | `-DevDriveLetter` | `D` | Dev Drive letter (Option B only) |
-| `-WslRoot` | `<Letter>:\WSL` | Folder for WSL files (Option B only), not a drive root; Debian goes in `<WslRoot>\<DistroName>` |
+| `-WslRoot` | `<Letter>:\WSL` | Folder for WSL files (Option B only), on the Dev Drive and not its root; Debian goes in `<WslRoot>\<DistroName>` |
 | `-DistroName` | `Debian` | WSL distro to install or reuse |
 | `-LinuxUser` | the distro's existing UID 1000 user, else your Windows user name, lowercased | Linux user to create or reuse (lower case only) |
 | `-PythonVersions` | `3.14`, `3.15` | Python versions uv installs; `3.14,3.15` works from the `.cmd` too |

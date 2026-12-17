@@ -44,7 +44,8 @@
     Option B only. Drive letter of an existing Dev Drive. Default: D.
 
 .PARAMETER WslRoot
-    Option B only. Folder for WSL files on the Dev Drive. Default: <Letter>:\WSL.
+    Option B only. Folder for WSL files on the Dev Drive (it must be on the
+    drive DevDriveLetter names). Default: <Letter>:\WSL.
     Debian's disk goes to <WslRoot>\<DistroName>, swap and crash dumps under
     <WslRoot> too. The script locks WslRoot so only you, SYSTEM and
     Administrators can open it (inheritance off), also when it already exists.
@@ -1006,6 +1007,11 @@ function Test-SetupSetting {
     }
     if ($Settings.Option -eq 'B' -and $Settings.WslRoot -notmatch $script:WslRootPattern) {
         throw "WslRoot '$($Settings.WslRoot)' must be a full path such as D:\WSL."
+    }
+    if ($Settings.Option -eq 'B' -and $Settings.WslRoot.Substring(0, 1) -ine $Settings.DevDriveLetter) {
+        $rootDrive = $Settings.WslRoot.Substring(0, 1).ToUpperInvariant()
+        $devDrive = ([string]$Settings.DevDriveLetter).ToUpperInvariant()
+        throw ("WslRoot '{0}' is on drive {1}:, but the Dev Drive is {2}:. Put WslRoot on the Dev Drive (such as {2}:\WSL), or give Dev Drive letter {1} if {1}: is your Dev Drive." -f $Settings.WslRoot, $rootDrive, $devDrive)
     }
     return $true
 }
