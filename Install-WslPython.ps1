@@ -1134,6 +1134,19 @@ function Test-SetupSetting {
     return $true
 }
 
+function Get-WslRootPattern {
+    <#
+    .SYNOPSIS
+        Returns the WslRoot pattern narrowed to one drive letter, for the interactive question.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]\z')] [string] $DriveLetter)
+    $prefix = '^[A-Za-z]:'
+    if (-not $script:WslRootPattern.StartsWith($prefix)) { throw "WslRootPattern no longer starts with $prefix." }
+    return ('^[{0}{1}]:' -f $DriveLetter.ToUpperInvariant(), $DriveLetter.ToLowerInvariant()) + $script:WslRootPattern.Substring($prefix.Length)
+}
+
 function Resolve-SetupSetting {
     <#
     .SYNOPSIS
@@ -1188,7 +1201,8 @@ function Resolve-SetupSetting {
             if (-not $Bound.ContainsKey('WslRoot')) {
                 $rootDefault = '{0}:\WSL' -f $s.DevDriveLetter
                 if ($s.WslRoot -ne '' -and $s.WslRoot -like ('{0}:*' -f $s.DevDriveLetter)) { $rootDefault = $s.WslRoot }
-                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern $script:WslRootPattern -Hint 'Type a full path such as D:\WSL.'
+                # Only paths on the Dev Drive pass, so another drive is asked again here instead of failing after the last question.
+                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern (Get-WslRootPattern -DriveLetter $s.DevDriveLetter) -Hint ('Type a full path on the Dev Drive, such as {0}:\WSL.' -f $s.DevDriveLetter)
             }
         }
         if (-not $Bound.ContainsKey('DistroName')) {
