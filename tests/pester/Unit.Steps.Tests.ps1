@@ -1,0 +1,158 @@
+#Requires -Version 5.1
+# Unit tests: safe on any machine. Every step, wsl.exe call and prompt is mocked; nothing outside TestDrive is touched.
+Set-StrictMode -Version Latest
+
+BeforeAll {
+    . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+    . (Get-SetupScriptPath)
+    Mock Write-Host {}
+}
+
+Describe 'Get-OsReleaseValue' -Tag 'Unit' {
+    It 'reads quoted and unquoted values' {
+        $values = Get-OsReleaseValue -Line @(
+            'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"'
+            'NAME="Debian GNU/Linux"'
+            'VERSION_ID="12"'
+            'ID=debian'
+            "VERSION_CODENAME='bookworm'"
+            ''
+            '# a comment'
+        )
+        $values['PRETTY_NAME'] | Should -BeExactly 'Debian GNU/Linux 12 (bookworm)'
+        $values['VERSION_ID'] | Should -BeExactly '12'
+        $values['ID'] | Should -BeExactly 'debian'
+        $values['VERSION_CODENAME'] | Should -BeExactly 'bookworm'
+        $values.ContainsKey('# a comment') | Should -BeFalse
+    }
+
+    It 'returns an empty table for no output' {
+        (Get-OsReleaseValue -Line @()).Count | Should -Be 0
+    }
+}
+
+Describe 'Get-AptAnsibleCoreVersion' -Tag 'Unit' {
+    It 'reads <Label>' -ForEach @(
+        @{ Label = 'the Debian 12 candidate'; Candidate = '2.14.18-0+deb12u1'; Installed = '(none)'; Expected = '2.14' }
+        @{ Label = 'the Debian 13 candidate'; Candidate = '2.19.4-1'; Installed = '(none)'; Expected = '2.19' }
+        @{ Label = 'a version with an epoch'; Candidate = '1:2.16.3-0ubuntu2'; Installed = '(none)'; Expected = '2.16' }
+        @{ Label = 'the candidate over the installed version'; Candidate = '2.19.4-1'; Installed = '2.14.18-0+deb12u1'; Expected = '2.19' }
+        @{ Label = 'the installed version when there is no candidate'; Candidate = '(none)'; Installed = '2.14.18-0+deb12u1'; Expected = '2.14' }
+    ) {
+        $lines = @('ansible-core:', "  Installed: $Installed", "  Candidate: $Candidate", '  Version table:')
+        Get-AptAnsibleCoreVersion -Line $lines | Should -Be ([version]$Expected)
+    }
+
+    It 'returns $null when apt knows no version' {
+        Get-AptAnsibleCoreVersion -Line @('ansible-core:', '  Installed: (none)', '  Candidate: (none)') | Should -BeNullOrEmpty
+        Get-AptAnsibleCoreVersion -Line @() | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
+    BeforeAll {
+        $script:Bookworm = @('PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"', 'VERSION_ID="12"', 'ID=debian')
+        $script:Trixie = @('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"', 'VERSION_ID="13"', 'ID=debian')
+        $script:Jammy = @('PRETTY_NAME="Ubuntu 22.04.5 LTS"', 'VERSION_ID="22.04"', 'ID=ubuntu', 'ID_LIKE=debian')
+
+        function Use-DistroAnswer {
+            [CmdletBinding()]
+            param([string[]] $OsRelease, [AllowEmptyString()] [string] $Candidate)
+            $script:OsRelease = $OsRelease
+            $script:Policy = @()
+            if ($Candidate -ne '') { $script:Policy = @('ansible-core:', '  Installed: (none)', "  Candidate: $Candidate") }
+            Mock Invoke-DistroCommand -ParameterFilter { $Command[0] -eq 'cat' } {
+                return [pscustomobject]@{ ExitCode = 0; Output = $script:OsRelease }
+            }
+            Mock Invoke-DistroCommand -ParameterFilter { $Command[0] -eq 'env' } {
+                return [pscustomobject]@{ ExitCode = 0; Output = $script:Policy }
+            }
+        }
+    }
+
+    It 'stops Debian 12, naming Debian 13 (trixie) as the fix' {
+        Use-DistroAnswer -OsRelease $script:Bookworm -Candidate '2.14.18-0+deb12u1'
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } |
+            Should -Throw -ExpectedMessage '*Debian GNU/Linux 12 (bookworm), whose apt offers ansible-core 2.14*needs 2.16 or later*Use Debian 13 (trixie)*'
+    }
+
+    It 'stops Debian 12 by its release when apt has no package lists yet' {
+        Use-DistroAnswer -OsRelease $script:Bookworm -Candidate ''
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } | Should -Throw -ExpectedMessage '*Debian GNU/Linux 12 (bookworm)*Use Debian 13 (trixie)*'
+    }
+
+    It 'stops another distro whose apt offers an older ansible-core, and suggests Debian' {
+        Use-DistroAnswer -OsRelease $script:Jammy -Candidate '2.12.0-1ubuntu0.1'
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) } |
+            Should -Throw -ExpectedMessage '*ansible-core 2.12*Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian*'
+    }
+
+    It 'lets Debian 13 through' {
+        Use-DistroAnswer -OsRelease $script:Trixie -Candidate '2.19.4-1'
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } | Should -Not -Throw
+    }
+
+    It 'lets Debian 13 through when apt has no package lists yet' {
+        Use-DistroAnswer -OsRelease $script:Trixie -Candidate ''
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } | Should -Not -Throw
+    }
+
+    It 'asks apt in the C locale, as root, and only reads' {
+        Use-DistroAnswer -OsRelease $script:Trixie -Candidate '2.19.4-1'
+        Assert-DistroAnsibleCore -Settings (Get-TestSetting)
+        Should -Invoke Invoke-DistroCommand -Times 1 -Exactly -ParameterFilter {
+            $User -eq 'root' -and ($Command -join ' ') -eq 'env LC_ALL=C apt-cache policy ansible-core'
+        }
+        Should -Invoke Invoke-DistroCommand -Times 2 -Exactly
+    }
+}
+
+Describe 'Invoke-Setup order' -Tag 'Unit' {
+    BeforeAll {
+        $script:Calls = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($name in @('Initialize-DevDrive', 'Update-WslConfigFile', 'Install-Distro', 'Install-BootstrapPackage',
+                'Initialize-LinuxUser', 'Invoke-Playbook', 'Unregister-ResumeTask', 'Show-Done', 'Register-ResumeTask')) {
+            $body = [scriptblock]::Create("`$script:Calls.Add('$name')")
+            Mock $name $body
+        }
+        Mock Assert-DistroAnsibleCore { $script:Calls.Add('Assert-DistroAnsibleCore') }
+        Mock Test-DefaultUser { $script:Calls.Add('Test-DefaultUser'); return $true }
+        Mock Install-WslPlatform { return $false }
+        Mock Read-YesNo { throw 'Read-YesNo must not be called with UseDefaults' }
+    }
+
+    BeforeEach {
+        $script:Calls.Clear()
+    }
+
+    It 'checks an existing distro before the Dev Drive, .wslconfig or any package' {
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = 'D:\WSL' }) -IsResume $false
+        $script:Calls[0] | Should -BeExactly 'Assert-DistroAnsibleCore'
+        @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
+        $script:Calls.IndexOf('Initialize-DevDrive') | Should -BeGreaterThan 0
+    }
+
+    It 'checks a new distro right after installing it, before any package or user' {
+        Mock Test-DistroInstalled { return $false }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
+        $script:Calls.IndexOf('Assert-DistroAnsibleCore') | Should -Be ($script:Calls.IndexOf('Install-Distro') + 1)
+        $script:Calls.IndexOf('Install-BootstrapPackage') | Should -BeGreaterThan $script:Calls.IndexOf('Assert-DistroAnsibleCore')
+    }
+
+    It 'changes nothing after the check stops the setup' {
+        Mock Test-DistroInstalled { return $true }
+        Mock Assert-DistroAnsibleCore { throw 'Debian 12 is too old' }
+        { Invoke-Setup -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = 'D:\WSL' }) -IsResume $false } | Should -Throw -ExpectedMessage 'Debian 12 is too old'
+        $script:Calls.Count | Should -Be 0
+    }
+
+    It 'does not look at the distro when WSL needs a reboot first' {
+        Mock Install-WslPlatform { return $true }
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        Should -Invoke Test-DistroInstalled -Times 0 -Exactly
+        @($script:Calls) | Should -Be @('Register-ResumeTask')
+    }
+}
