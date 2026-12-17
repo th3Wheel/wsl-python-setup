@@ -17,6 +17,8 @@ Describe 'Protect-WslRoot (Option B folder)' -Tag 'WindowsIntegration' -Skip:$sc
         $script:Root = Initialize-CiScratchFolder -Prefix 'wslpy-root'
         $script:UserSid = Get-CurrentUserSid
         $script:Allowed = @('S-1-5-18', 'S-1-5-32-544', $script:UserSid) | Sort-Object
+        # The runner's own folders above RUNNER_TEMP may be open to other accounts; the next Describe checks that part.
+        Mock Assert-WslRootAncestor {}
 
         function Get-TreeSddl {
             [CmdletBinding()]
@@ -42,14 +44,17 @@ Describe 'Protect-WslRoot (Option B folder)' -Tag 'WindowsIntegration' -Skip:$sc
         Clear-CiScratchFolder -Path $script:Root
     }
 
-    It 'creates a new WslRoot (and its parent) open only to you, SYSTEM and Administrators' {
-        $path = Join-Path -Path $script:Root -ChildPath 'new-parent\WSL'
+    It 'creates a new WslRoot and its missing parents, all open only to you, SYSTEM and Administrators' {
+        $path = Join-Path -Path $script:Root -ChildPath 'new-parent\inner\WSL'
         Protect-WslRoot -Path $path
+        Should -Invoke Assert-WslRootAncestor -Times 1 -Exactly
         $summary = Get-AclSummary -Path $path
         $summary.Protected | Should -BeTrue
         $summary.Owner | Should -Be $script:UserSid
         @($summary.Rules | ForEach-Object -Process { $_.Sid } | Sort-Object -Unique) | Should -Be $script:Allowed
         Test-WslRootLocked -Path $path | Should -BeTrue
+        Test-WslRootLocked -Path (Join-Path -Path $script:Root -ChildPath 'new-parent') | Should -BeTrue
+        Test-WslRootLocked -Path (Join-Path -Path $script:Root -ChildPath 'new-parent\inner') | Should -BeTrue
     }
 
     It 'leaves an already locked WslRoot exactly as it is' {
@@ -141,5 +146,70 @@ Describe 'Protect-WslRoot (Option B folder)' -Tag 'WindowsIntegration' -Skip:$sc
         $before = Get-TreeSddl -Path @($path, $crashes)
         { Protect-WslRoot -Path $path } | Should -Throw -ExpectedMessage '*owned by someone else*'
         Get-TreeSddl -Path @($path, $crashes) | Should -Be $before
+    }
+}
+
+Describe 'Assert-WslRootAncestor (folders on the way to WslRoot)' -Tag 'WindowsIntegration' -Skip:$script:SkipIntegration {
+    BeforeAll {
+        $script:Root = ''
+        . (Join-Path -Path $PSScriptRoot -ChildPath 'TestHelpers.ps1')
+        Confirm-CiWindowsRunner
+        . (Get-SetupScriptPath)
+        # Full path, so the folder names in the messages match exactly.
+        $script:Root = [IO.Path]::GetFullPath((Initialize-CiScratchFolder -Prefix 'wslpy-ancestor'))
+        $script:UserSid = Get-CurrentUserSid
+    }
+
+    AfterAll {
+        Clear-CiScratchFolder -Path $script:Root
+    }
+
+    It 'refuses a WslRoot below a junction, before anything is created or changed' {
+        $target = Join-Path -Path $script:Root -ChildPath 'link-target'
+        $null = New-Item -ItemType Directory -Path $target
+        $before = (Get-AclSummary -Path $target).Sddl
+        $link = Join-Path -Path $script:Root -ChildPath 'link'
+        $null = New-Item -ItemType Junction -Path $link -Target $target
+        $path = Join-Path -Path $link -ChildPath 'WSL'
+
+        { Protect-WslRoot -Path $path } | Should -Throw -ExpectedMessage "*inside $link, which is a link*"
+        Test-Path -LiteralPath (Join-Path -Path $target -ChildPath 'WSL') | Should -BeFalse
+        (Get-AclSummary -Path $target).Sddl | Should -BeExactly $before
+    }
+
+    It 'refuses a WslRoot below a junction further up, even when the folders in between exist' {
+        $target = Join-Path -Path $script:Root -ChildPath 'deep-target'
+        $null = New-Item -ItemType Directory -Path (Join-Path -Path $target -ChildPath 'inner')
+        $link = Join-Path -Path $script:Root -ChildPath 'deep-link'
+        $null = New-Item -ItemType Junction -Path $link -Target $target
+        $path = Join-Path -Path $link -ChildPath 'inner\WSL'
+
+        { Protect-WslRoot -Path $path } | Should -Throw -ExpectedMessage "*inside $link, which is a link*"
+        Test-Path -LiteralPath (Join-Path -Path $target -ChildPath 'inner\WSL') | Should -BeFalse
+    }
+
+    It 'refuses a WslRoot inside a folder that Users can change, naming that folder' {
+        $open = Join-Path -Path $script:Root -ChildPath 'open-parent'
+        $null = New-Item -ItemType Directory -Path $open
+        $output = & icacls.exe $open /grant '*S-1-5-32-545:(OI)(CI)M' 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because "$output"
+        $before = (Get-AclSummary -Path $open).Sddl
+        $path = Join-Path -Path $open -ChildPath 'WSL'
+
+        { Protect-WslRoot -Path $path } | Should -Throw -ExpectedMessage "*inside $open, which accounts other than you*"
+        Test-Path -LiteralPath $path | Should -BeFalse
+        (Get-AclSummary -Path $open).Sddl | Should -BeExactly $before
+    }
+
+    It 'accepts a parent that only you, SYSTEM and Administrators can change' {
+        $locked = Join-Path -Path $script:Root -ChildPath 'locked-parent'
+        New-LockedDirectory -Path $locked -Acl (Get-WslRootAcl)
+        $allowed = @('S-1-5-18', 'S-1-5-32-544', $script:UserSid)
+        Test-FolderLocked -Path $locked -AllowedSid $allowed | Should -BeTrue
+        Test-FolderLocked -Path $locked | Should -BeFalse -Because 'without -AllowedSid only SYSTEM and Administrators count'
+
+        $output = & icacls.exe $locked /grant '*S-1-5-32-545:(OI)(CI)M' 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because "$output"
+        Test-FolderLocked -Path $locked -AllowedSid $allowed | Should -BeFalse
     }
 }
