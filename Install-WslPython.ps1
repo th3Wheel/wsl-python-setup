@@ -1975,7 +1975,9 @@ function Invoke-Setup {
     Invoke-Playbook -Settings $Settings
 
     Write-Step "[8/$total] Default user"
-    $null = Test-DefaultUser -Settings $Settings
+    if (-not (Test-DefaultUser -Settings $Settings)) {
+        throw ("{0} still doesn't start as '{1}', so the setup isn't finished. Apply the fix above, then run Install-WslPython.cmd again." -f $Settings.DistroName, $Settings.LinuxUser)
+    }
 
     Write-Step "[9/$total] Finish"
     Unregister-ResumeTask
