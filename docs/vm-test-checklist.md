@@ -66,6 +66,7 @@ Start from the `clean` snapshot.
 - [ ] **Second run changes nothing**: run `Install-WslPython.cmd -UseDefaults`. No reboot question, no password prompt, each step says it's already done, and the `PLAY RECAP` shows `changed=0`.
 - [ ] **Second run with Debian already open**: keep a normal (not elevated) Debian tab open and run `Install-WslPython.cmd -UseDefaults` again. Does the playbook still read its files from Program Files (see the top unknown above)? Write down what happened.
 - [ ] Resume task gone: `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` returns nothing.
+- [ ] **Manual -Resume waits once**: run `Install-WslPython.cmd -Resume`. It resumes with the saved choices, changes nothing, and at the end shows only the launcher's `Press any key to continue . . .`, not `Press Enter to close this window` first (that wait is for the run the resume task starts, which passes `-FromTask`).
 - [ ] **Logs** are where the README says: `C:\Program Files\WslPythonSetup\setup-<timestamp>.log`, one per run, including the resumed run (open them from an elevated window). `%UserProfile%\.wslconfig` has `[wsl2]` with `guiApplications=false`.
 - [ ] Copy the logs out (see section 6), then roll back to `clean`.
 

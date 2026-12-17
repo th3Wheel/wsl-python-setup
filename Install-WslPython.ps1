@@ -88,8 +88,13 @@
 
 .PARAMETER Resume
     Continues with the saved choices. The scheduled task uses it after the
-    reboot; you can also use it to retry a resumed run that stopped. The
-    window then waits for Enter before it closes, on success and on failure.
+    reboot; you can also use it to retry a resumed run that stopped.
+
+.PARAMETER FromTask
+    Set by the resume task only. The window waits for Enter before it closes,
+    on success and on failure, so the result of the resumed run can be read.
+    Install-WslPython.cmd pauses by itself, so a run started by hand doesn't
+    need it.
 
 .PARAMETER DryRun
     Prints the settings this run would use (your parameters, then the
@@ -149,6 +154,8 @@ param(
     [switch] $UseDefaults,
 
     [switch] $Resume,
+
+    [switch] $FromTask,
 
     [switch] $DryRun
 )
@@ -1287,7 +1294,7 @@ function Register-ResumeTask {
     [CmdletBinding()]
     param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $argument = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume' -f $script:PayloadScriptPath
+    $argument = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume -FromTask' -f $script:PayloadScriptPath
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argument
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
@@ -2160,14 +2167,15 @@ function Assert-SessionUser {
 function Wait-ResumeWindow {
     <#
     .SYNOPSIS
-        In a resumed run, waits for Enter before the script exits, so its window can be read.
+        In a run started by the resume task (-FromTask), waits for Enter before the script exits, so its window can be read.
     .DESCRIPTION
         The resume task starts powershell.exe -NoExit -File, but exit ends that process
-        anyway, and the window would close on success and on failure alike.
+        anyway, and the window would close on success and on failure alike. A run started
+        by hand, Install-WslPython.cmd -Resume included, doesn't wait: the launcher pauses itself.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [bool] $IsResume)
-    if (-not $IsResume) { return }
+    param([Parameter(Mandatory)] [bool] $FromTask)
+    if (-not $FromTask) { return }
     Write-Host ''
     try {
         $null = Read-Host -Prompt 'Press Enter to close this window'
@@ -2261,7 +2269,7 @@ if ($script:ImportOnly) {
 
 if (-not (Test-Administrator)) {
     Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
-    Wait-ResumeWindow -IsResume $Resume.IsPresent
+    Wait-ResumeWindow -FromTask $FromTask.IsPresent
     exit 1
 }
 
@@ -2271,7 +2279,7 @@ try {
 }
 catch {
     Write-StatusLine -Level ERROR -Message $_.Exception.Message
-    Wait-ResumeWindow -IsResume $Resume.IsPresent
+    Wait-ResumeWindow -FromTask $FromTask.IsPresent
     exit 1
 }
 
@@ -2394,7 +2402,7 @@ finally {
     }
     if ($transcribing) { $null = Stop-Transcript }
 }
-Wait-ResumeWindow -IsResume $Resume.IsPresent
+Wait-ResumeWindow -FromTask $FromTask.IsPresent
 exit $exitCode
 
 #endregion

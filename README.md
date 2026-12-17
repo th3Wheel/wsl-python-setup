@@ -57,6 +57,7 @@ For an unattended run, use an elevated PowerShell in this folder (or pass the sa
 | `-GitUserEmail` | empty (skip) | `git config --global user.email`; no `{ } %` |
 | `-UseDefaults` | off | Don't ask; use your parameters, then last run's choices, then the defaults |
 | `-Resume` | off | Carry on with the saved choices (the reboot task uses it) |
+| `-FromTask` | off | Set by the reboot task only: the window waits for Enter before it closes (the `.cmd` pauses by itself) |
 | `-DryRun` | off | Print the settings from your parameters and the defaults, then stop before changing anything (CI uses it; see [TESTING.md](TESTING.md)) |
 
 Every run saves your choices; the next run offers them as its defaults (parameters you pass still win).
