@@ -49,6 +49,9 @@
     Debian's disk goes to <WslRoot>\<DistroName>, swap and crash dumps under
     <WslRoot> too. The script locks WslRoot so only you, SYSTEM and
     Administrators can open it (inheritance off), also when it already exists.
+    The folders between the drive root and WslRoot must be real folders (not
+    junctions or symbolic links) that only you, SYSTEM, Administrators and
+    TrustedInstaller can change; missing ones are created locked like WslRoot.
 
 .PARAMETER DistroName
     WSL distribution to install and set up. Default: Debian.
@@ -191,6 +194,8 @@ $script:GitForbiddenPattern = '[{}%\p{Cc}]'
 $script:TrustedSids = @('S-1-5-18', 'S-1-5-32-544')
 # NT SERVICE\TrustedInstaller, which owns some Windows-made files.
 $script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+# CREATOR OWNER, which stands for whoever creates an entry inside a folder.
+$script:CreatorOwnerSid = 'S-1-3-0'
 # Rights that let someone change a folder or what's in it: write/append data,
 # write attributes, delete, change permissions, take ownership, GENERIC_ALL, GENERIC_WRITE.
 $script:WriteRightsMask = 0x500D0156
@@ -527,10 +532,18 @@ function Test-FolderLocked {
     <#
     .SYNOPSIS
         True when SYSTEM or Administrators own the folder and nobody else may change it.
+    .DESCRIPTION
+        With -AllowedSid, those accounts take the place of SYSTEM and Administrators, both as
+        owner and as accounts that may change the folder.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)] [string] $Path)
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [string[]] $AllowedSid = @()
+    )
+    $trusted = $script:TrustedSids
+    if ($AllowedSid.Count -gt 0) { $trusted = $AllowedSid }
     try {
         $acl = Get-Acl -LiteralPath $Path
         $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
@@ -540,10 +553,10 @@ function Test-FolderLocked {
         Write-Verbose -Message "Could not read the permissions of ${Path}: $_"
         return $false
     }
-    if ($null -eq $owner -or $script:TrustedSids -notcontains $owner.Value) { return $false }
+    if ($null -eq $owner -or $trusted -notcontains $owner.Value) { return $false }
     foreach ($rule in $rules) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-        if ($script:TrustedSids -contains $rule.IdentityReference.Value) { continue }
+        if ($trusted -contains $rule.IdentityReference.Value) { continue }
         if (([int]$rule.FileSystemRights -band $script:WriteRightsMask) -ne 0) { return $false }
     }
     return $true
@@ -796,6 +809,60 @@ function Reset-InheritedAcl {
     Set-Acl -LiteralPath $Item.FullName -AclObject $acl
 }
 
+function Get-AncestorPath {
+    <#
+    .SYNOPSIS
+        Returns the folders on the way to a full path such as D:\a\b\WSL, nearest first, without the drive root (D:\a\b, D:\a).
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)] [string] $Path)
+    $parts = @($Path -split '[\\/]' | Where-Object -FilterScript { $_ -ne '' })
+    $list = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    for ($i = $parts.Count - 2; $i -ge 1; $i--) {
+        $list.Add(($parts[0..$i] -join '\'))
+    }
+    return [string[]]$list.ToArray()
+}
+
+function Assert-WslRootAncestor {
+    <#
+    .SYNOPSIS
+        Throws when a folder on the way to WslRoot (below the drive root) is a link, or others can change it.
+    .DESCRIPTION
+        The scan and the permission reset under WslRoot open folders by path, so a folder on
+        the way that someone else could swap for a junction could send them outside the tree.
+        Every existing folder between the drive root and WslRoot must be a real folder, owned
+        by you, SYSTEM, Administrators or TrustedInstaller, that nobody else (CREATOR OWNER
+        aside) may change. Links are looked for on the whole way first. Folders that don't
+        exist yet are skipped: Protect-WslRoot creates them locked. The drive root itself is
+        allowed, so the default D:\WSL always passes this check.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Path)
+    $drive = $Path.Substring(0, [Math]::Min(2, $Path.Length))
+    $existing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($folder in (Get-AncestorPath -Path $Path)) {
+        $attributes = Get-PathAttribute -Path $folder
+        if ($null -eq $attributes) { continue }
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "WslRoot $Path is inside $folder, which is a link (junction or symbolic link), so the setup could end up working somewhere else. Use a WslRoot whose folders are all real folders, such as $drive\WSL."
+        }
+        if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+            throw "WslRoot $Path can't be inside $folder, which is a file. Choose another -WslRoot, such as $drive\WSL."
+        }
+        $existing.Add($folder)
+    }
+    if ($existing.Count -eq 0) { return }
+    $allowed = @($script:TrustedSids) + $script:TrustedInstallerSid + $script:CreatorOwnerSid + (Get-CurrentUserSid)
+    foreach ($folder in $existing) {
+        if (-not (Test-FolderLocked -Path $folder -AllowedSid $allowed)) {
+            throw ("WslRoot $Path is inside $folder, which accounts other than you, SYSTEM and Administrators can change (or which another account owns), so they could swap the folders on the way to WslRoot for links. " +
+                "Use a folder directly on the drive, such as $drive\WSL, or let only you, SYSTEM and Administrators change $folder.")
+        }
+    }
+}
+
 function Test-InheritedAclCurrent {
     <#
     .SYNOPSIS
@@ -827,7 +894,9 @@ function Protect-WslRoot {
         Option B: creates WslRoot, or locks an existing one, to SYSTEM, Administrators and you.
     .DESCRIPTION
         Debian's disk, the swap file and crash dumps live there: other local users
-        must not read or replace them. An existing WslRoot is checked first, without
+        must not read or replace them. The folders on the way to WslRoot must not be
+        links or open to other accounts (Assert-WslRootAncestor); missing ones are
+        created locked like WslRoot. An existing WslRoot is checked first, without
         following links: a link anywhere inside it, or an entry owned by someone
         else, stops the setup. Then WslRoot gets the protected permissions, and every
         entry inside that doesn't inherit them cleanly is reset. The entries are checked
@@ -845,11 +914,19 @@ function Protect-WslRoot {
     if ($full -eq ([string][IO.Path]::GetPathRoot($Path)).TrimEnd('\', '/')) {
         throw "WslRoot $Path is a drive root. Use a folder such as ${Path}WSL, so the setup doesn't change the permissions of the whole drive."
     }
+    Assert-WslRootAncestor -Path $full
     $attributes = Get-PathAttribute -Path $Path
     if ($null -eq $attributes) {
-        $parent = Split-Path -Path $Path -Parent
-        if ($null -eq (Get-PathAttribute -Path $parent)) {
-            $null = New-Item -ItemType Directory -Force -Path $parent
+        # Missing folders on the way are created top down, locked like WslRoot, and checked after each step.
+        $ancestors = @(Get-AncestorPath -Path $full)
+        for ($i = $ancestors.Count - 1; $i -ge 0; $i--) {
+            $folder = $ancestors[$i]
+            if ($null -ne (Get-PathAttribute -Path $folder)) { continue }
+            New-LockedDirectory -Path $folder -Acl (Get-WslRootAcl)
+            $created = Get-PathAttribute -Path $folder
+            if ($null -eq $created -or ($created -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not (Test-WslRootLocked -Path $folder)) {
+                throw "$folder was created by someone else at the same moment. Run Install-WslPython.cmd again."
+            }
         }
         New-LockedDirectory -Path $Path -Acl (Get-WslRootAcl)
         if (-not (Test-WslRootLocked -Path $Path)) {

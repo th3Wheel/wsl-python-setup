@@ -110,6 +110,15 @@ Each from the `clean` snapshot. The point is that the script stops with a clear 
   ```
 
   Run `Install-WslPython.cmd` with Option B. After the reboot and resume, step `[2/9] Dev Drive` stops with an `ERROR` naming `D:\WSL\Debian\link` as a link, before `.wslconfig` or Debian are touched. Run the two `icacls` lines again into `acl-after.txt` and compare: `fc %USERPROFILE%\Desktop\acl-before.txt %USERPROFILE%\Desktop\acl-after.txt` reports no differences. Then delete the junction with `rmdir D:\WSL\Debian\link` and run again: it should now go through.
+- [ ] **Junction above WslRoot** (Option B): roll back, then in an elevated cmd:
+
+  ```bat
+  mkdir C:\Users\tester\Documents\parent-target
+  mklink /J D:\parent C:\Users\tester\Documents\parent-target
+  icacls C:\Users\tester\Documents\parent-target > %USERPROFILE%\Desktop\parent-before.txt
+  ```
+
+  Run `Install-WslPython.cmd` with Option B and `D:\parent\WSL` for `WslRoot`. Step `[2/9] Dev Drive` stops with an `ERROR` naming `D:\parent` as a link, before `.wslconfig` or Debian are touched. `C:\Users\tester\Documents\parent-target` has no `WSL` folder, and `icacls` into `parent-after.txt` plus `fc` shows no differences. Then `rmdir D:\parent` (removes only the junction) and `mkdir D:\parent`, then run again with the same `WslRoot` and write down what it says. With the drive root's default permissions (Authenticated Users may change new folders), it stops with an `ERROR` naming `D:\parent` as a folder that other accounts can change; run `icacls D:\` and send the output with your notes. Run once more with `D:\WSL`: it goes through.
 
 ## 6. What to send back
 

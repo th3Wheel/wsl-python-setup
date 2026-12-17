@@ -424,6 +424,7 @@ Describe 'Protect-WslRoot checks the entries also when WslRoot is already locked
         Mock New-Item {}
         Mock New-LockedDirectory {}
         Mock Reset-InheritedAcl {}
+        Mock Assert-WslRootAncestor {}
         Mock Get-PathAttribute { return [IO.FileAttributes]::Directory }
         Mock Test-WslRootLocked { return $true }
         # FileInfo objects only: nothing on disk is read or changed.
@@ -449,6 +450,140 @@ Describe 'Protect-WslRoot checks the entries also when WslRoot is already locked
         Protect-WslRoot -Path 'Z:\WSL'
         Should -Invoke Test-InheritedAclCurrent -Times 2 -Exactly
         Should -Invoke Reset-InheritedAcl -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-AncestorPath' -Tag 'Unit' {
+    It 'lists the folders on the way, nearest first, without the drive root' {
+        @(Get-AncestorPath -Path 'D:\a\b\WSL') | Should -Be @('D:\a\b', 'D:\a')
+        @(Get-AncestorPath -Path 'D:\a\WSL\') | Should -Be @('D:\a')
+    }
+
+    It 'returns nothing for a folder directly on the drive' {
+        @(Get-AncestorPath -Path 'D:\WSL').Count | Should -Be 0
+    }
+}
+
+Describe 'Assert-WslRootAncestor (attributes and permissions mocked)' -Tag 'Unit' {
+    BeforeAll {
+        $script:UserSid = 'S-1-5-21-1000-2000-3000-1001'
+        Mock Get-CurrentUserSid { return $script:UserSid }
+        $script:Attributes = @{}
+        Mock Get-PathAttribute {
+            if ($script:Attributes.ContainsKey($Path)) { return $script:Attributes[$Path] }
+            return $null
+        }
+        $script:Open = @()
+        Mock Test-FolderLocked { return $script:Open -notcontains $Path }
+    }
+
+    BeforeEach {
+        $script:Attributes = @{}
+        $script:Open = @()
+    }
+
+    It 'passes and reads nothing for a WslRoot directly on the drive' {
+        Assert-WslRootAncestor -Path 'Z:\WSL'
+        Should -Invoke Get-PathAttribute -Times 0 -Exactly
+        Should -Invoke Test-FolderLocked -Times 0 -Exactly
+    }
+
+    It 'skips folders that do not exist yet' {
+        Assert-WslRootAncestor -Path 'Z:\a\b\WSL'
+        Should -Invoke Get-PathAttribute -Times 2 -Exactly
+        Should -Invoke Test-FolderLocked -Times 0 -Exactly
+    }
+
+    It 'passes when every folder on the way is locked, checking each with the accounts that may change it' {
+        $script:Attributes = @{ 'Z:\a' = [IO.FileAttributes]::Directory; 'Z:\a\b' = [IO.FileAttributes]::Directory }
+        Assert-WslRootAncestor -Path 'Z:\a\b\WSL'
+        Should -Invoke Test-FolderLocked -Times 2 -Exactly
+        $expected = @('S-1-3-0', 'S-1-5-18', 'S-1-5-32-544', $script:TrustedInstallerSid, $script:UserSid) | Sort-Object
+        Should -Invoke Test-FolderLocked -Times 2 -Exactly -ParameterFilter {
+            $null -eq (Compare-Object -ReferenceObject $expected -DifferenceObject @($AllowedSid | Sort-Object))
+        }
+    }
+
+    It 'refuses a link on the way, naming it, before any permission is read' {
+        $script:Attributes = @{
+            'Z:\a'   = [IO.FileAttributes]::Directory
+            'Z:\a\b' = [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint
+        }
+        { Assert-WslRootAncestor -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage '*inside Z:\a\b, which is a link*'
+        Should -Invoke Test-FolderLocked -Times 0 -Exactly
+    }
+
+    It 'refuses a link further up even when a nearer folder is open' {
+        $script:Attributes = @{
+            'Z:\a'   = [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint
+            'Z:\a\b' = [IO.FileAttributes]::Directory
+        }
+        $script:Open = @('Z:\a\b')
+        { Assert-WslRootAncestor -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage '*inside Z:\a, which is a link*'
+    }
+
+    It 'refuses a file on the way' {
+        $script:Attributes = @{ 'Z:\a' = [IO.FileAttributes]::Archive }
+        { Assert-WslRootAncestor -Path 'Z:\a\WSL' } | Should -Throw -ExpectedMessage '*inside Z:\a, which is a file*'
+    }
+
+    It 'refuses a folder on the way that other accounts can change, naming it' {
+        $script:Attributes = @{ 'Z:\a' = [IO.FileAttributes]::Directory; 'Z:\a\b' = [IO.FileAttributes]::Directory }
+        $script:Open = @('Z:\a')
+        { Assert-WslRootAncestor -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage '*inside Z:\a, which accounts other than you*'
+    }
+}
+
+Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        Mock Get-WslRootAcl { return 'acl' }
+        Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
+        Mock Get-AncestorPath { return [string[]]@('Z:\a\b', 'Z:\a') }
+        Mock Test-WslRootLocked { return $true }
+        $script:Made = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $script:Existing = @()
+        Mock New-LockedDirectory { $script:Made.Add($Path) }
+        Mock Get-PathAttribute {
+            if ($script:Existing -contains $Path -or $script:Made -contains $Path) { return [IO.FileAttributes]::Directory }
+            return $null
+        }
+    }
+
+    BeforeEach {
+        $script:Made.Clear()
+        $script:Existing = @()
+    }
+
+    It 'stops before it reads or changes anything when a folder on the way is refused' {
+        Mock Assert-WslRootAncestor { throw 'refused' }
+        { Protect-WslRoot -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage 'refused'
+        Should -Invoke Get-PathAttribute -Times 0 -Exactly
+        Should -Invoke New-LockedDirectory -Times 0 -Exactly
+        Should -Invoke Get-WslRootEntry -Times 0 -Exactly
+    }
+
+    It 'creates the missing folders on the way top down, locked, before WslRoot' {
+        Mock Assert-WslRootAncestor {}
+        Protect-WslRoot -Path 'Z:\a\b\WSL'
+        @($script:Made) | Should -Be @('Z:\a', 'Z:\a\b', 'Z:\a\b\WSL')
+        Should -Invoke Test-WslRootLocked -ParameterFilter { $Path -eq 'Z:\a' } -Times 1 -Exactly
+        Should -Invoke Test-WslRootLocked -ParameterFilter { $Path -eq 'Z:\a\b' } -Times 1 -Exactly
+    }
+
+    It 'leaves folders on the way that already exist as they are' {
+        Mock Assert-WslRootAncestor {}
+        $script:Existing = @('Z:\a')
+        Protect-WslRoot -Path 'Z:\a\b\WSL'
+        @($script:Made) | Should -Be @('Z:\a\b', 'Z:\a\b\WSL')
+        Should -Invoke Test-WslRootLocked -ParameterFilter { $Path -eq 'Z:\a' } -Times 0 -Exactly
+    }
+
+    It 'stops when a folder it created on the way is not locked' {
+        Mock Assert-WslRootAncestor {}
+        Mock Test-WslRootLocked { return $Path -ne 'Z:\a' }
+        { Protect-WslRoot -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage 'Z:\a was created by someone else*'
+        @($script:Made) | Should -Be @('Z:\a')
     }
 }
 
