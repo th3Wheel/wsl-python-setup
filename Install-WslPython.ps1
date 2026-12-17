@@ -80,7 +80,8 @@
 
 .PARAMETER Resume
     Continues with the saved choices. The scheduled task uses it after the
-    reboot; you can also use it to retry a resumed run that stopped.
+    reboot; you can also use it to retry a resumed run that stopped. The
+    window then waits for Enter before it closes, on success and on failure.
 
 .PARAMETER DryRun
     Prints the settings this run would use (your parameters, then the
@@ -1799,6 +1800,26 @@ function Assert-SessionUser {
         'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
 }
 
+function Wait-ResumeWindow {
+    <#
+    .SYNOPSIS
+        In a resumed run, waits for Enter before the script exits, so its window can be read.
+    .DESCRIPTION
+        The resume task starts powershell.exe -NoExit -File, but exit ends that process
+        anyway, and the window would close on success and on failure alike.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [bool] $IsResume)
+    if (-not $IsResume) { return }
+    Write-Host ''
+    try {
+        $null = Read-Host -Prompt 'Press Enter to close this window'
+    }
+    catch {
+        Write-Verbose -Message "Could not wait for Enter: $_"
+    }
+}
+
 function Invoke-Setup {
     <#
     .SYNOPSIS
@@ -1873,6 +1894,7 @@ if ($script:ImportOnly) {
 
 if (-not (Test-Administrator)) {
     Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
+    Wait-ResumeWindow -IsResume $Resume.IsPresent
     exit 1
 }
 
@@ -1882,6 +1904,7 @@ try {
 }
 catch {
     Write-StatusLine -Level ERROR -Message $_.Exception.Message
+    Wait-ResumeWindow -IsResume $Resume.IsPresent
     exit 1
 }
 
@@ -2004,6 +2027,7 @@ finally {
     }
     if ($transcribing) { $null = Stop-Transcript }
 }
+Wait-ResumeWindow -IsResume $Resume.IsPresent
 exit $exitCode
 
 #endregion
