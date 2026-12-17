@@ -25,7 +25,7 @@ flowchart TD
 
 ## Before you start
 
-- Windows 11, signed in with an account that can run things as administrator.
+- Windows 11, signed in with an account that can run things as administrator. Sign in as the account you want WSL for: if a standard user's admin prompt is approved with another administrator's account, the setup stops before it changes anything, because WSL, `.wslconfig` and the resume task would belong to that other account. It compares the elevated account with the owner of the desktop (`explorer.exe`) in the same session; where there is no desktop to compare with, such as on a CI runner or in the resumed run before the desktop has started, the check lets the run through.
 - For Option B: a Dev Drive that already exists. Create it as in step 1.2 of the guide; the script won't make one.
 - Internet access (Debian packages, PyPI and the uv Python downloads on GitHub).
 - A distro you trust. UAC isn't a security boundary: the setup runs commands inside your own distro as root, so only run it on a distro you trust.

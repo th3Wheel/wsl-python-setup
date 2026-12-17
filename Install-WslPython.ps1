@@ -27,6 +27,14 @@
     No password ever passes through this script: you type your Linux password
     straight into passwd when asked.
 
+    Run it as the account you want WSL for. If the administrator prompt is
+    approved with another account (a standard user asking an administrator to
+    type their password), the script stops before it changes anything: WSL,
+    .wslconfig and the resume task would belong to that other account. The
+    check compares the elevated account with the owner of the desktop
+    (explorer.exe) in the same session; a session without a desktop, such as a
+    CI runner, has nobody to compare with and is let through.
+
 .PARAMETER Option
     A = no Dev Drive (Debian goes to WSL's default place on C:).
     B = Dev Drive (Debian's disk, swap file and crash dumps go on the Dev Drive).
@@ -1706,6 +1714,85 @@ function Test-Administrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-SessionShellOwnerSid {
+    <#
+    .SYNOPSIS
+        Returns the SIDs of the accounts that own the desktop shell (explorer.exe) in this process's session.
+    .DESCRIPTION
+        Empty when the session has no desktop shell (a CI runner or a service, or a sign-in
+        whose desktop hasn't started yet) or when the owners can't be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $sids = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    try {
+        $filter = "Name = 'explorer.exe' AND SessionId = {0}" -f $sessionId
+        $shells = @(Get-CimInstance -ClassName 'Win32_Process' -Filter $filter -ErrorAction Stop)
+    }
+    catch {
+        Write-Verbose -Message "Could not list the desktop shells of session ${sessionId}: $_"
+        return [string[]]@()
+    }
+    foreach ($shell in $shells) {
+        try {
+            $owner = Invoke-CimMethod -InputObject $shell -MethodName 'GetOwnerSid' -ErrorAction Stop
+        }
+        catch {
+            Write-Verbose -Message "Could not read the owner of a desktop shell: $_"
+            continue
+        }
+        $sid = [string]$owner.Sid
+        if ($owner.ReturnValue -eq 0 -and $sid -ne '' -and -not $sids.Contains($sid)) { $sids.Add($sid) }
+    }
+    return [string[]]$sids.ToArray()
+}
+
+function ConvertTo-AccountName {
+    <#
+    .SYNOPSIS
+        Returns DOMAIN\name for a SID, or the SID itself when it can't be translated.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Sid)
+    try {
+        $identity = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $Sid
+        return $identity.Translate([System.Security.Principal.NTAccount]).Value
+    }
+    catch {
+        return $Sid
+    }
+}
+
+function Assert-SessionUser {
+    <#
+    .SYNOPSIS
+        Throws when this elevated run belongs to another account than the one signed in to this desktop.
+    .DESCRIPTION
+        With over-the-shoulder elevation a standard user approves the administrator prompt
+        with another account, and the run would set up WSL, .wslconfig and the resume task
+        for that account instead. The run's account is compared with the owner of this
+        session's desktop shell. When the session has none (a CI runner, or a desktop that
+        hasn't started yet at sign-in), there is nobody to compare with and the check passes.
+    #>
+    [CmdletBinding()]
+    param()
+    $owners = @(Get-SessionShellOwnerSid)
+    if ($owners.Count -eq 0) {
+        Write-Verbose -Message 'No desktop shell in this session, so there is no signed-in user to compare with.'
+        return
+    }
+    $current = Get-CurrentUserSid
+    if ($owners -contains $current) { return }
+    $signedIn = @($owners | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
+    $elevated = ConvertTo-AccountName -Sid $current
+    throw ("This window runs as $elevated, but $signedIn is signed in to this desktop: the administrator prompt was approved with another account. " +
+        "The setup would install WSL, change .wslconfig and register the resume task for $elevated, not for $signedIn. " +
+        'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+}
+
 function Invoke-Setup {
     <#
     .SYNOPSIS
@@ -1780,6 +1867,15 @@ if ($script:ImportOnly) {
 
 if (-not (Test-Administrator)) {
     Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
+    exit 1
+}
+
+# Read-only, so a dry run makes it too: it refuses what the real run would refuse.
+try {
+    Assert-SessionUser
+}
+catch {
+    Write-StatusLine -Level ERROR -Message $_.Exception.Message
     exit 1
 }
 

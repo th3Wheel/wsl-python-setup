@@ -247,6 +247,72 @@ Describe 'Parameter validation matches the runtime checks' -Tag 'Unit' {
         $script:Ast.ScriptRequirements.IsElevationRequired | Should -BeFalse
         $script:Ast.EndBlock.Extent.Text | Should -Match 'if \(-not \(Test-Administrator\)\)'
     }
+
+    It 'checks the signed-in user after elevation and before the dry run returns' {
+        $text = $script:Ast.EndBlock.Extent.Text
+        $admin = $text.IndexOf('if (-not (Test-Administrator))')
+        $call = [regex]::Match($text, '(?m)^\s*Assert-SessionUser\s*$')
+        $call.Success | Should -BeTrue
+        $session = $call.Index
+        $dryRun = $text.IndexOf('if ($DryRun)')
+        $admin | Should -BeGreaterThan -1
+        $session | Should -BeGreaterThan $admin
+        $dryRun | Should -BeGreaterThan $session
+    }
+}
+
+Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
+    BeforeAll {
+        $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
+        $script:Other = 'S-1-5-21-1000000000-2000000000-3000000000-1002'
+        Mock Get-CurrentUserSid { return $script:Me }
+        Mock ConvertTo-AccountName { return "TESTPC\$($Sid.Substring($Sid.Length - 4))" }
+    }
+
+    It 'passes when the desktop belongs to the elevated account' {
+        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Me) }
+        { Assert-SessionUser } | Should -Not -Throw
+    }
+
+    It 'passes when one of several desktop shells belongs to the elevated account' {
+        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Other, $script:Me) }
+        { Assert-SessionUser } | Should -Not -Throw
+    }
+
+    It 'passes when the session has no desktop shell (CI runner, desktop not started yet)' {
+        Mock Get-SessionShellOwnerSid { return [string[]]@() }
+        { Assert-SessionUser } | Should -Not -Throw
+        Should -Invoke Get-CurrentUserSid -Times 0 -Exactly
+    }
+
+    It 'refuses, naming both accounts, when the prompt was approved with another account' {
+        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Other) }
+        { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+    }
+}
+
+Describe 'Get-SessionShellOwnerSid (CIM mocked)' -Tag 'Unit' {
+    BeforeAll {
+        $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
+    }
+
+    It 'returns each owner once and skips shells whose owner it cannot read' -Skip:(-not (Test-WindowsHost)) {
+        Mock Get-CimInstance { return @([pscustomobject]@{ ProcessId = 1 }, [pscustomobject]@{ ProcessId = 2 }, [pscustomobject]@{ ProcessId = 3 }) }
+        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' {
+            if ($InputObject.ProcessId -eq 3) { return [pscustomobject]@{ ReturnValue = [uint32]2; Sid = $null } }
+            return [pscustomobject]@{ ReturnValue = [uint32]0; Sid = $script:Me }
+        }
+        $result = @(Get-SessionShellOwnerSid)
+        $result | Should -Be @($script:Me)
+        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -like "Name = 'explorer.exe' AND SessionId = *" }
+    }
+
+    It 'returns nothing when the shells cannot be listed' -Skip:(-not (Test-WindowsHost)) {
+        Mock Get-CimInstance { throw 'WMI is not available' }
+        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' { throw 'not reached' }
+        @(Get-SessionShellOwnerSid).Count | Should -Be 0
+        Should -Invoke Invoke-CimMethod -Times 0 -Exactly
+    }
 }
 
 Describe 'Protect-WslRoot refuses a drive root before any change' -Tag 'Unit' {
