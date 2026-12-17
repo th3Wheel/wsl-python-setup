@@ -31,9 +31,11 @@
     approved with another account (a standard user asking an administrator to
     type their password), the script stops before it changes anything: WSL,
     .wslconfig and the resume task would belong to that other account. The
-    check compares the elevated account with the owner of the desktop
-    (explorer.exe) in the same session; a session without a desktop, such as a
-    CI runner, has nobody to compare with and is let through.
+    check compares the elevated account with the user Windows records for the
+    same session (or, if that can't be read, with the owner of the desktop,
+    explorer.exe). If neither can be read, the script stops too. Only a session
+    with no user and no desktop at all, such as a CI runner, has nobody to
+    compare with and is let through.
 
 .PARAMETER Option
     A = no Dev Drive (Debian goes to WSL's default place on C:).
@@ -1887,39 +1889,151 @@ function Test-Administrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Get-SessionShellOwnerSid {
+function Get-WtsSessionString {
     <#
     .SYNOPSIS
-        Returns the SIDs of the accounts that own the desktop shell (explorer.exe) in this process's session.
+        Reads one text value of a Windows session from the Remote Desktop Services API (WTSQuerySessionInformation).
     .DESCRIPTION
-        Empty when the session has no desktop shell (a CI runner or a service, or a sign-in
-        whose desktop hasn't started yet) or when the owners can't be read.
+        InfoClass 5 is WTSUserName, 7 is WTSDomainName. Returns '' when the session has no such
+        value (session 0 has no user). Throws when the API call fails or can't be loaded.
     #>
     [CmdletBinding()]
-    [OutputType([string[]])]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [int] $SessionId,
+        [Parameter(Mandatory)] [ValidateSet(5, 7)] [int] $InfoClass
+    )
+    if (-not ('WslPythonSetup.WtsSession' -as [type])) {
+        # C# 5 syntax, so Windows PowerShell 5.1's compiler takes it too.
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace WslPythonSetup
+{
+    public static class WtsSession
+    {
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytesReturned);
+
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr memory);
+
+        public static string Query(int sessionId, int infoClass)
+        {
+            IntPtr buffer;
+            int bytesReturned;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, infoClass, out buffer, out bytesReturned))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            try
+            {
+                return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            }
+            finally
+            {
+                WTSFreeMemory(buffer);
+            }
+        }
+    }
+}
+'@
+    }
+    return [string][WslPythonSetup.WtsSession]::Query($SessionId, $InfoClass)
+}
+
+function ConvertTo-AccountSid {
+    <#
+    .SYNOPSIS
+        Returns the SID of an account given as DOMAIN\name. Throws when Windows can't translate it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Account)
+    $identity = New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $Account
+    return $identity.Translate([System.Security.Principal.SecurityIdentifier]).Value
+}
+
+function Get-SessionSignedInSid {
+    <#
+    .SYNOPSIS
+        Returns the SID of the user signed in to this process's Windows session, or '' when the session has no user.
+    .DESCRIPTION
+        Windows records the user of each session when they sign in, before the desktop starts,
+        and this doesn't depend on any process. With over-the-shoulder elevation the elevated
+        window runs as the approving administrator, but the session still belongs to the user
+        who signed in. Throws when the name can't be read or translated to a SID.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
     param()
     $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
-    $sids = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $name = Get-WtsSessionString -SessionId $sessionId -InfoClass 5
+    if ($name -eq '') { return '' }
+    $domain = Get-WtsSessionString -SessionId $sessionId -InfoClass 7
+    $account = $name
+    if ($domain -ne '') { $account = '{0}\{1}' -f $domain, $name }
+    return (ConvertTo-AccountSid -Account $account)
+}
+
+function Get-SessionShellProcess {
+    <#
+    .SYNOPSIS
+        Lists the desktop shells (explorer.exe) running in a Windows session. Throws when the list can't be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory)] [int] $SessionId)
+    $filter = "Name = 'explorer.exe' AND SessionId = {0}" -f $SessionId
+    return @(Get-CimInstance -ClassName 'Win32_Process' -Filter $filter -ErrorAction Stop)
+}
+
+function Get-ProcessOwnerSid {
+    <#
+    .SYNOPSIS
+        Returns the owner SID of a Win32_Process instance, or '' when it can't be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [object] $Process)
     try {
-        $filter = "Name = 'explorer.exe' AND SessionId = {0}" -f $sessionId
-        $shells = @(Get-CimInstance -ClassName 'Win32_Process' -Filter $filter -ErrorAction Stop)
+        $owner = Invoke-CimMethod -InputObject $Process -MethodName 'GetOwnerSid' -ErrorAction Stop
     }
     catch {
-        Write-Verbose -Message "Could not list the desktop shells of session ${sessionId}: $_"
-        return [string[]]@()
+        Write-Verbose -Message "Could not read the owner of a desktop shell: $_"
+        return ''
     }
+    # ReturnValue first: a failed call may carry no Sid at all.
+    if ($null -eq $owner -or $null -eq $owner.PSObject.Properties['ReturnValue'] -or $owner.ReturnValue -ne 0) { return '' }
+    if ($null -eq $owner.PSObject.Properties['Sid']) { return '' }
+    return [string]$owner.Sid
+}
+
+function Get-SessionShellOwner {
+    <#
+    .SYNOPSIS
+        Counts the desktop shells (explorer.exe) in this process's session and returns the owners it could read.
+    .DESCRIPTION
+        Returns ShellCount (every shell found, also those whose owner couldn't be read) and Sids
+        (each owner once). ShellCount 0 means the session has no desktop (a CI runner or a
+        service). Throws when the shells can't be listed at all.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+    $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $shells = @(Get-SessionShellProcess -SessionId $sessionId)
+    $sids = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($shell in $shells) {
-        try {
-            $owner = Invoke-CimMethod -InputObject $shell -MethodName 'GetOwnerSid' -ErrorAction Stop
-        }
-        catch {
-            Write-Verbose -Message "Could not read the owner of a desktop shell: $_"
-            continue
-        }
-        $sid = [string]$owner.Sid
-        if ($owner.ReturnValue -eq 0 -and $sid -ne '' -and -not $sids.Contains($sid)) { $sids.Add($sid) }
+        $sid = Get-ProcessOwnerSid -Process $shell
+        if ($sid -ne '' -and -not $sids.Contains($sid)) { $sids.Add($sid) }
     }
-    return [string[]]$sids.ToArray()
+    return [pscustomobject]@{
+        ShellCount = $shells.Count
+        Sids       = [string[]]$sids.ToArray()
+    }
 }
 
 function ConvertTo-AccountName {
@@ -1942,27 +2056,54 @@ function ConvertTo-AccountName {
 function Assert-SessionUser {
     <#
     .SYNOPSIS
-        Throws when this elevated run belongs to another account than the one signed in to this desktop.
+        Throws when this elevated run belongs to another account than the one signed in to this session, or when that can't be checked.
     .DESCRIPTION
         With over-the-shoulder elevation a standard user approves the administrator prompt
         with another account, and the run would set up WSL, .wslconfig and the resume task
-        for that account instead. The run's account is compared with the owner of this
-        session's desktop shell. When the session has none (a CI runner, or a desktop that
-        hasn't started yet at sign-in), there is nobody to compare with and the check passes.
+        for that account instead. The run's account is compared with the user Windows
+        records for this session (Get-SessionSignedInSid). When that can't be read, or the
+        session has no user, the owners of this session's desktop shells are compared
+        instead. The run is let through without a comparison only when the session has
+        no user and no desktop shell at all (a CI runner or a service). A desktop whose
+        owner can't be read, or a lookup that fails, stops the run: the check fails closed.
     #>
     [CmdletBinding()]
     param()
-    $owners = @(Get-SessionShellOwnerSid)
-    if ($owners.Count -eq 0) {
-        Write-Verbose -Message 'No desktop shell in this session, so there is no signed-in user to compare with.'
-        return
-    }
     $current = Get-CurrentUserSid
-    if ($owners -contains $current) { return }
-    $signedIn = @($owners | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
+    $signedIn = $null
+    try {
+        $signedIn = Get-SessionSignedInSid
+    }
+    catch {
+        Write-Verbose -Message "Could not read the session's user, so the desktop shells are checked instead: $_"
+    }
+    $candidates = [string[]]@()
+    if ($null -ne $signedIn -and $signedIn -ne '') {
+        $candidates = [string[]]@($signedIn)
+    }
+    else {
+        try {
+            $shells = Get-SessionShellOwner
+        }
+        catch {
+            throw ("Could not tell who is signed in to this desktop ($($_.Exception.Message)), so the setup can't rule out that the administrator prompt was approved with another account. " +
+                'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+        }
+        if ($shells.ShellCount -eq 0) {
+            Write-Verbose -Message 'No signed-in user and no desktop shell in this session, so there is nobody to compare with.'
+            return
+        }
+        if ($shells.Sids.Count -eq 0) {
+            throw (("Found {0} desktop shell(s) in this session but could not read who owns them, so the setup can't rule out that the administrator prompt was approved with another account. " -f $shells.ShellCount) +
+                'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+        }
+        $candidates = $shells.Sids
+    }
+    if ($candidates -contains $current) { return }
+    $signedInNames = @($candidates | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
     $elevated = ConvertTo-AccountName -Sid $current
-    throw ("This window runs as $elevated, but $signedIn is signed in to this desktop: the administrator prompt was approved with another account. " +
-        "The setup would install WSL, change .wslconfig and register the resume task for $elevated, not for $signedIn. " +
+    throw ("This window runs as $elevated, but $signedInNames is signed in to this desktop: the administrator prompt was approved with another account. " +
+        "The setup would install WSL, change .wslconfig and register the resume task for $elevated, not for $signedInNames. " +
         'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
 }
 

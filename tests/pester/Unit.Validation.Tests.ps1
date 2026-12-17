@@ -317,53 +317,175 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
     BeforeAll {
         $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
         $script:Other = 'S-1-5-21-1000000000-2000000000-3000000000-1002'
+        $script:Unverified = '*can''t rule out that the administrator prompt was approved with another account*Nothing was changed.'
         Mock Get-CurrentUserSid { return $script:Me }
         Mock ConvertTo-AccountName { return "TESTPC\$($Sid.Substring($Sid.Length - 4))" }
     }
 
-    It 'passes when the desktop belongs to the elevated account' {
-        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Me) }
-        { Assert-SessionUser } | Should -Not -Throw
+    Context 'the session''s user can be read' {
+        It 'passes when the session belongs to the elevated account, without looking at the desktop shells' {
+            Mock Get-SessionSignedInSid { return $script:Me }
+            Mock Get-SessionShellOwner { throw 'not reached' }
+            { Assert-SessionUser } | Should -Not -Throw
+            Should -Invoke Get-SessionShellOwner -Times 0 -Exactly
+        }
+
+        It 'refuses, naming both accounts, when the prompt was approved with another account' {
+            Mock Get-SessionSignedInSid { return $script:Other }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Me) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+            Should -Invoke Get-SessionShellOwner -Times 0 -Exactly
+        }
     }
 
-    It 'passes when one of several desktop shells belongs to the elevated account' {
-        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Other, $script:Me) }
-        { Assert-SessionUser } | Should -Not -Throw
+    Context 'the session''s user can''t be read, so the desktop shells decide' {
+        BeforeAll {
+            Mock Get-SessionSignedInSid { throw 'WTSQuerySessionInformation failed' }
+        }
+
+        It 'passes when the desktop belongs to the elevated account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Me) } }
+            { Assert-SessionUser } | Should -Not -Throw
+        }
+
+        It 'passes when one of several desktop shells belongs to the elevated account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; Sids = [string[]]@($script:Other, $script:Me) } }
+            { Assert-SessionUser } | Should -Not -Throw
+        }
+
+        It 'refuses, naming both accounts, when the desktop belongs to another account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Other) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+        }
+
+        It 'refuses when it finds desktop shells but can read none of their owners' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; Sids = [string[]]@() } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found 2 desktop shell(s) in this session but could not read who owns them$script:Unverified"
+        }
+
+        It 'refuses when the desktop shells can''t be listed' {
+            Mock Get-SessionShellOwner { throw 'WMI is not available' }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Could not tell who is signed in to this desktop (WMI is not available)$script:Unverified"
+        }
+
+        It 'passes only when it confirms that the session has no desktop shell (CI runner, service)' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; Sids = [string[]]@() } }
+            { Assert-SessionUser } | Should -Not -Throw
+            Should -Invoke Get-SessionShellOwner -Times 1 -Exactly
+        }
     }
 
-    It 'passes when the session has no desktop shell (CI runner, desktop not started yet)' {
-        Mock Get-SessionShellOwnerSid { return [string[]]@() }
-        { Assert-SessionUser } | Should -Not -Throw
-        Should -Invoke Get-CurrentUserSid -Times 0 -Exactly
-    }
+    Context 'the session has no user (session 0)' {
+        BeforeAll {
+            Mock Get-SessionSignedInSid { return '' }
+        }
 
-    It 'refuses, naming both accounts, when the prompt was approved with another account' {
-        Mock Get-SessionShellOwnerSid { return [string[]]@($script:Other) }
-        { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+        It 'passes when there is no desktop shell either' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; Sids = [string[]]@() } }
+            { Assert-SessionUser } | Should -Not -Throw
+        }
+
+        It 'still compares the owner of a desktop shell it finds' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Other) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*but TESTPC\1002 is signed in*'
+        }
+
+        It 'refuses when the desktop shells can''t be listed' {
+            Mock Get-SessionShellOwner { throw 'access denied' }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Could not tell who is signed in*$script:Unverified"
+        }
     }
 }
 
-Describe 'Get-SessionShellOwnerSid (CIM mocked)' -Tag 'Unit' {
+Describe 'Get-SessionSignedInSid (session API mocked)' -Tag 'Unit' {
+    It 'returns nothing for a session without a user, without asking for the domain' {
+        Mock Get-WtsSessionString { return '' }
+        Mock ConvertTo-AccountSid { throw 'not reached' }
+        Get-SessionSignedInSid | Should -BeExactly ''
+        Should -Invoke Get-WtsSessionString -Times 1 -Exactly -ParameterFilter { $InfoClass -eq 5 }
+        Should -Invoke Get-WtsSessionString -Times 0 -Exactly -ParameterFilter { $InfoClass -eq 7 }
+    }
+
+    It 'translates DOMAIN\name of this session''s user to a SID' {
+        Mock Get-WtsSessionString { if ($InfoClass -eq 5) { return 'Alice' } else { return 'TESTPC' } }
+        Mock ConvertTo-AccountSid { return 'S-1-5-21-1000000000-2000000000-3000000000-1001' }
+        Get-SessionSignedInSid | Should -BeExactly 'S-1-5-21-1000000000-2000000000-3000000000-1001'
+        $current = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        Should -Invoke Get-WtsSessionString -Times 2 -Exactly -ParameterFilter { $SessionId -eq $current }
+        Should -Invoke ConvertTo-AccountSid -Times 1 -Exactly -ParameterFilter { $Account -ceq 'TESTPC\Alice' }
+    }
+
+    It 'throws when the session can''t be read' {
+        Mock Get-WtsSessionString { throw 'The RPC server is unavailable' }
+        { Get-SessionSignedInSid } | Should -Throw -ExpectedMessage '*RPC server*'
+    }
+
+    It 'throws when the name can''t be translated' {
+        Mock Get-WtsSessionString { if ($InfoClass -eq 5) { return 'Alice' } else { return 'TESTPC' } }
+        Mock ConvertTo-AccountSid { throw 'Some or all identity references could not be translated.' }
+        { Get-SessionSignedInSid } | Should -Throw -ExpectedMessage '*could not be translated*'
+    }
+}
+
+Describe 'Get-SessionShellOwner (process list mocked)' -Tag 'Unit' {
     BeforeAll {
         $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
     }
 
-    It 'returns each owner once and skips shells whose owner it cannot read' -Skip:(-not (Test-WindowsHost)) {
-        Mock Get-CimInstance { return @([pscustomobject]@{ ProcessId = 1 }, [pscustomobject]@{ ProcessId = 2 }, [pscustomobject]@{ ProcessId = 3 }) }
-        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' {
-            if ($InputObject.ProcessId -eq 3) { return [pscustomobject]@{ ReturnValue = [uint32]2; Sid = $null } }
-            return [pscustomobject]@{ ReturnValue = [uint32]0; Sid = $script:Me }
-        }
-        $result = @(Get-SessionShellOwnerSid)
-        $result | Should -Be @($script:Me)
-        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -like "Name = 'explorer.exe' AND SessionId = *" }
+    It 'counts every shell, also those whose owner it cannot read, and returns each owner once' {
+        Mock Get-SessionShellProcess { return @([pscustomobject]@{ ProcessId = 1 }, [pscustomobject]@{ ProcessId = 2 }, [pscustomobject]@{ ProcessId = 3 }) }
+        Mock Get-ProcessOwnerSid { if ($Process.ProcessId -eq 3) { return '' } else { return $script:Me } }
+        $result = Get-SessionShellOwner
+        $result.ShellCount | Should -Be 3
+        @($result.Sids) | Should -Be @($script:Me)
     }
 
-    It 'returns nothing when the shells cannot be listed' -Skip:(-not (Test-WindowsHost)) {
+    It 'counts the shells even when no owner can be read' {
+        Mock Get-SessionShellProcess { return @([pscustomobject]@{ ProcessId = 1 }, [pscustomobject]@{ ProcessId = 2 }) }
+        Mock Get-ProcessOwnerSid { return '' }
+        $result = Get-SessionShellOwner
+        $result.ShellCount | Should -Be 2
+        @($result.Sids).Count | Should -Be 0
+    }
+
+    It 'returns a count of 0 for a session without a desktop shell' {
+        Mock Get-SessionShellProcess { return @() }
+        Mock Get-ProcessOwnerSid { throw 'not reached' }
+        $result = Get-SessionShellOwner
+        $result.ShellCount | Should -Be 0
+        @($result.Sids).Count | Should -Be 0
+    }
+
+    It 'throws, instead of reporting no desktop, when the shells cannot be listed' {
+        Mock Get-SessionShellProcess { throw 'WMI is not available' }
+        { Get-SessionShellOwner } | Should -Throw -ExpectedMessage '*WMI is not available*'
+    }
+}
+
+Describe 'Get-ProcessOwnerSid and Get-SessionShellProcess (CIM mocked)' -Tag 'Unit' {
+    BeforeAll {
+        $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
+    }
+
+    It 'returns the owner when GetOwnerSid succeeds' -Skip:(-not (Test-WindowsHost)) {
+        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' { return [pscustomobject]@{ ReturnValue = [uint32]0; Sid = $script:Me } }
+        Get-ProcessOwnerSid -Process ([pscustomobject]@{ ProcessId = 1 }) | Should -BeExactly $script:Me
+    }
+
+    It 'checks ReturnValue before it reads Sid, so a failed call without a Sid returns nothing' -Skip:(-not (Test-WindowsHost)) {
+        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' { return [pscustomobject]@{ ReturnValue = [uint32]2 } }
+        Get-ProcessOwnerSid -Process ([pscustomobject]@{ ProcessId = 1 }) | Should -BeExactly ''
+    }
+
+    It 'returns nothing when GetOwnerSid throws' -Skip:(-not (Test-WindowsHost)) {
+        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' { throw 'process has exited' }
+        Get-ProcessOwnerSid -Process ([pscustomobject]@{ ProcessId = 1 }) | Should -BeExactly ''
+    }
+
+    It 'lists explorer.exe in the given session and lets a failure through' -Skip:(-not (Test-WindowsHost)) {
         Mock Get-CimInstance { throw 'WMI is not available' }
-        Mock Invoke-CimMethod -RemoveParameterType 'InputObject' { throw 'not reached' }
-        @(Get-SessionShellOwnerSid).Count | Should -Be 0
-        Should -Invoke Invoke-CimMethod -Times 0 -Exactly
+        { Get-SessionShellProcess -SessionId 7 } | Should -Throw -ExpectedMessage '*WMI is not available*'
+        Should -Invoke Get-CimInstance -Times 1 -Exactly -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -eq "Name = 'explorer.exe' AND SessionId = 7" }
     }
 }
 
