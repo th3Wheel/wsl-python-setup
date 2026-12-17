@@ -285,7 +285,8 @@ Describe 'Protect-WslRoot below folders on a drive of its own, unmocked' -Tag 'W
         $summary.Protected | Should -BeFalse
         @($summary.Rules | Where-Object -FilterScript { -not $_.Inherited }).Count | Should -Be 0 -Because 'only inherited entries are left'
         Test-WslRootLocked -Path $path | Should -BeTrue -Because 'the reset without /t leaves WslRoot alone'
-        $output = & cmd.exe /d /c ('rmdir "{0}"' -f $parent) 2>&1
+        # cmd keeps the error text itself: on Windows PowerShell 5.1, native stderr sent through 2>&1 stops the test when ErrorActionPreference is Stop.
+        $null = & cmd.exe /d /c ('rmdir "{0}" 2>nul' -f $parent)
         $LASTEXITCODE | Should -Not -Be 0 -Because 'rmdir without /s refuses a folder that is not empty'
         Test-Path -LiteralPath $path | Should -BeTrue
     }
