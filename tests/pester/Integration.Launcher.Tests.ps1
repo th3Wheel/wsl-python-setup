@@ -74,6 +74,22 @@ Describe 'Install-WslPython.cmd passes arguments through (-DryRun)' -Tag 'Window
         $result.Output -join "`n" | Should -Not -Match 'Still no administrator rights|Asking for administrator rights'
     }
 
+    It 'keeps a quoted argument with & and ! whole' {
+        $result = Invoke-Launcher -Arguments '-GitUserName "Alice & Bob!" -PythonVersions 3.14,3.15 -DryRun'
+        $result.ExitCode | Should -Be 0
+        $result.Settings | Should -Not -BeNullOrEmpty
+        $result.Settings.GitUserName | Should -BeExactly 'Alice & Bob!'
+        @($result.Settings.PythonVersions) | Should -Be @('3.14', '3.15')
+    }
+
+    It 'keeps a quoted argument with & and ! whole after the --wslpy-elevated marker' {
+        $result = Invoke-Launcher -Arguments '--wslpy-elevated -GitUserName "Alice & Bob!" -DryRun'
+        $result.ExitCode | Should -Be 0
+        $result.Settings | Should -Not -BeNullOrEmpty
+        $result.Settings.GitUserName | Should -BeExactly 'Alice & Bob!'
+        $result.Output -join "`n" | Should -Not -Match 'Still no administrator rights|Asking for administrator rights'
+    }
+
     It 'passes Option B values through' {
         $result = Invoke-Launcher -Arguments '-Option B -DevDriveLetter e -DryRun'
         $result.ExitCode | Should -Be 0

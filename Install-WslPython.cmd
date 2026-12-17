@@ -4,14 +4,19 @@ rem Asks for administrator rights if needed, runs the script, then keeps the win
 rem Any arguments are passed through to the script, e.g.: Install-WslPython.cmd -Option B -UseDefaults
 rem Lists work too: Install-WslPython.cmd -PythonVersions 3.14,3.15 (the script splits them itself).
 rem To retry a resumed run that stopped: Install-WslPython.cmd -Resume
-setlocal
+setlocal DisableDelayedExpansion
 
 rem The elevated copy is started with the marker --wslpy-elevated first, so it asks only once.
+rem The arguments are stored without outer quotes, so & inside a quoted argument stays text, and
+rem read only with delayed expansion, which never parses them again. Delayed expansion is still off
+rem while they (and this file's path) are stored, so a ! in them is kept.
 set "WSLPY_TRIED="
-set "WSLPY_ARGS=%*"
-if /i not "%~1"=="--wslpy-elevated" goto checkadmin
-set "WSLPY_TRIED=1"
-set "WSLPY_ARGS=%WSLPY_ARGS:*--wslpy-elevated=%"
+set "WSLPY_DIR=%~dp0"
+set "WSLPY_SELF=%~f0"
+set WSLPY_ARGS=%*
+if /i "%~1"=="--wslpy-elevated" set "WSLPY_TRIED=1"
+setlocal EnableDelayedExpansion
+if defined WSLPY_TRIED set "WSLPY_ARGS=!WSLPY_ARGS:*--wslpy-elevated=!"
 
 :checkadmin
 rem fltmc works only with administrator rights (net session also fails when the Server service is off).
@@ -25,7 +30,7 @@ if defined WSLPY_TRIED (
 goto elevate
 
 :run
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-WslPython.ps1" %WSLPY_ARGS%
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "!WSLPY_DIR!Install-WslPython.ps1" !WSLPY_ARGS!
 set "WSLPY_RC=%errorlevel%"
 echo.
 pause
@@ -34,7 +39,6 @@ exit /b %WSLPY_RC%
 :elevate
 echo Asking for administrator rights...
 rem The path and arguments travel in environment variables, so quotes in them can't break the command.
-set "WSLPY_SELF=%~f0"
 powershell.exe -NoProfile -Command "Start-Process -FilePath $env:WSLPY_SELF -ArgumentList ('--wslpy-elevated ' + $env:WSLPY_ARGS) -Verb RunAs"
 if errorlevel 1 (
     echo ERROR: Could not get administrator rights. Right-click Install-WslPython.cmd and choose Run as administrator.
