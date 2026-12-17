@@ -784,6 +784,31 @@ function Reset-InheritedAcl {
     Set-Acl -LiteralPath $Item.FullName -AclObject $acl
 }
 
+function Test-InheritedAclCurrent {
+    <#
+    .SYNOPSIS
+        True when an entry under WslRoot already takes its permissions from WslRoot and grants nobody else anything.
+    .DESCRIPTION
+        False when inheritance is off, when an explicit entry names anyone except you, SYSTEM,
+        Administrators or WSL's virtual machine (S-1-5-83-*), or when an inherited entry names
+        anyone except you, SYSTEM and Administrators (left over from before WslRoot was locked).
+        Reset-InheritedAcl fixes all three.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)] [System.IO.FileSystemInfo] $Item)
+    $keep = @($script:TrustedSids) + (Get-CurrentUserSid)
+    $acl = Get-Acl -LiteralPath $Item.FullName
+    if ($acl.AreAccessRulesProtected) { return $false }
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        $sid = $rule.IdentityReference.Value
+        if ($keep -contains $sid) { continue }
+        if (-not $rule.IsInherited -and $sid -like 'S-1-5-83-*') { continue }
+        return $false
+    }
+    return $true
+}
+
 function Protect-WslRoot {
     <#
     .SYNOPSIS
@@ -792,8 +817,10 @@ function Protect-WslRoot {
         Debian's disk, the swap file and crash dumps live there: other local users
         must not read or replace them. An existing WslRoot is checked first, without
         following links: a link anywhere inside it, or an entry owned by someone
-        else, stops the setup. Then WslRoot gets the protected permissions and every
-        entry inside inherits them again.
+        else, stops the setup. Then WslRoot gets the protected permissions, and every
+        entry inside that doesn't inherit them cleanly is reset. The entries are checked
+        on every run, also when WslRoot is already locked, so a run that stopped halfway
+        through the reset is finished by the next one.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $Path)
@@ -824,19 +851,32 @@ function Protect-WslRoot {
     }
     # Checks the whole tree (Debian and crashes included, if they exist) before anything changes.
     $entries = Get-WslRootEntry -Path $Path
-    if (Test-WslRootLocked -Path $Path) {
-        Write-StatusLine -Level OK -Message "$Path is open only to you, SYSTEM and Administrators."
-        return
-    }
+    $rootLocked = Test-WslRootLocked -Path $Path
+    $resetCount = 0
     try {
-        Set-Acl -LiteralPath $Path -AclObject (Get-WslRootAcl)
-        # Re-listed after the lock: from now on only you, SYSTEM and Administrators can add entries.
-        foreach ($entry in (Get-WslRootEntry -Path $Path)) { Reset-InheritedAcl -Item $entry }
+        if (-not $rootLocked) {
+            Set-Acl -LiteralPath $Path -AclObject (Get-WslRootAcl)
+            # Re-listed after the lock: from now on only you, SYSTEM and Administrators can add entries.
+            $entries = Get-WslRootEntry -Path $Path
+        }
+        foreach ($entry in $entries) {
+            if (Test-InheritedAclCurrent -Item $entry) { continue }
+            Reset-InheritedAcl -Item $entry
+            $resetCount++
+        }
     }
     catch {
         throw "Could not lock $Path ($($_.Exception.Message)). Fix its permissions, or choose another -WslRoot."
     }
-    Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing ${Path} and the {0} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $entries.Count)
+    if (-not $rootLocked) {
+        Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing ${Path} and reset {0} of the {1} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $resetCount, $entries.Count)
+    }
+    elseif ($resetCount -gt 0) {
+        Write-StatusLine -Level WARN -Message ("$Path was locked, but {0} of the {1} entries in it didn't take their permissions from it (an earlier run may have stopped halfway): reset them, so only you, SYSTEM and Administrators can open them." -f $resetCount, $entries.Count)
+    }
+    else {
+        Write-StatusLine -Level OK -Message "$Path is open only to you, SYSTEM and Administrators."
+    }
 }
 
 #endregion

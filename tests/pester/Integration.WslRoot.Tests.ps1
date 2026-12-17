@@ -79,6 +79,31 @@ Describe 'Protect-WslRoot (Option B folder)' -Tag 'WindowsIntegration' -Skip:$sc
         Get-Content -LiteralPath (Join-Path -Path $path -ChildPath 'Debian\ext4.vhdx') | Should -Be 'placeholder'
     }
 
+    It 'finishes the reset inside a WslRoot that an interrupted run already locked' {
+        $path = Build-PlainTree -Name 'half-reset'
+        Protect-WslRoot -Path $path
+        $debian = Join-Path -Path $path -ChildPath 'Debian'
+        $disk = Join-Path -Path $path -ChildPath 'Debian\ext4.vhdx'
+        # As if an earlier run had locked WslRoot and stopped before it reset these entries.
+        $output = & icacls.exe $debian /inheritance:d /grant '*S-1-5-32-545:(OI)(CI)R' 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because "$output"
+        $output = & icacls.exe $disk /grant '*S-1-5-32-545:R' 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because "$output"
+        Test-WslRootLocked -Path $path | Should -BeTrue
+        $untouched = @((Join-Path -Path $path -ChildPath 'crashes'), (Join-Path -Path $path -ChildPath 'swap.vhdx'))
+        $before = Get-TreeSddl -Path $untouched
+
+        Protect-WslRoot -Path $path
+        foreach ($entry in @(Get-ChildItem -LiteralPath $path -Recurse -Force)) {
+            $summary = Get-AclSummary -Path $entry.FullName
+            $summary.Protected | Should -BeFalse -Because "$($entry.FullName) must inherit from WslRoot"
+            foreach ($rule in $summary.Rules) {
+                $script:Allowed | Should -Contain $rule.Sid -Because "$($entry.FullName) has a rule for $($rule.Sid)"
+            }
+        }
+        Get-TreeSddl -Path $untouched | Should -Be $before -Because 'entries that already inherit cleanly are left alone'
+    }
+
     It 'refuses a WslRoot with a junction inside and changes no permission' {
         $path = Build-PlainTree -Name 'with-junction'
         $victim = Join-Path -Path $script:Root -ChildPath 'victim'
