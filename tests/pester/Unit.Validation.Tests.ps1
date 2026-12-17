@@ -289,27 +289,28 @@ Describe 'Wait-ResumeWindow' -Tag 'Unit' {
         Mock Write-Host {}
     }
 
-    It 'waits for Enter in a resumed run' {
+    It 'waits for Enter in a run started by the resume task' {
         Mock Read-Host { return '' }
-        Wait-ResumeWindow -IsResume $true
+        Wait-ResumeWindow -FromTask $true
         Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { $Prompt -eq 'Press Enter to close this window' }
     }
 
-    It 'does not wait in a normal run (the launcher pauses itself)' {
+    It 'does not wait in a run started by hand, -Resume included (the launcher pauses itself)' {
         Mock Read-Host { return '' }
-        Wait-ResumeWindow -IsResume $false
+        Wait-ResumeWindow -FromTask $false
         Should -Invoke Read-Host -Times 0 -Exactly
     }
 
     It 'still lets the script exit when there is no console to read from' {
         Mock Read-Host { throw 'no console' }
-        { Wait-ResumeWindow -IsResume $true } | Should -Not -Throw
+        { Wait-ResumeWindow -FromTask $true } | Should -Not -Throw
     }
 
-    It 'is called right before the final exit and before each early exit' {
+    It 'is called right before the final exit and before each early exit, gated on -FromTask' {
         $text = (Get-Content -LiteralPath (Get-SetupScriptPath) -Raw) -replace "`r`n", "`n"
-        $text | Should -Match 'Wait-ResumeWindow -IsResume \$Resume\.IsPresent\nexit \$exitCode\n'
-        ([regex]::Matches($text, '(?m)^\s*Wait-ResumeWindow -IsResume \$Resume\.IsPresent\n\s*exit 1$')).Count | Should -Be 2
+        $text | Should -Match 'Wait-ResumeWindow -FromTask \$FromTask\.IsPresent\nexit \$exitCode\n'
+        ([regex]::Matches($text, '(?m)^\s*Wait-ResumeWindow -FromTask \$FromTask\.IsPresent\n\s*exit 1$')).Count | Should -Be 2
+        $text | Should -Not -Match 'Wait-ResumeWindow -\w+ \$Resume'
     }
 }
 

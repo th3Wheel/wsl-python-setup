@@ -33,7 +33,7 @@ Describe 'Register-ResumeTask and Unregister-ResumeTask' -Tag 'WindowsIntegratio
 
         $action = @($task.Actions)[0]
         $action.Execute | Should -Be 'powershell.exe'
-        $action.Arguments | Should -BeExactly ('-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume' -f $script:PayloadScriptPath)
+        $action.Arguments | Should -BeExactly ('-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume -FromTask' -f $script:PayloadScriptPath)
 
         $trigger = @($task.Triggers)[0]
         $trigger.CimClass.CimClassName | Should -Be 'MSFT_TaskLogonTrigger'
