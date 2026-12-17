@@ -88,6 +88,7 @@ Describe 'Test-SetupSetting' -Tag 'Unit' {
         It 'accepts git user.name <Value>' -ForEach @(
             @{ Value = '' }
             @{ Value = "Tester O'Test" }
+            @{ Value = 'Tester O''Test $HOME' }
             @{ Value = "T$([char]0x00EB)ster $([char]0x00DC)nicode" }
         ) {
             Test-SetupSetting -Settings (Get-TestSetting -Override @{ GitUserName = $Value }) | Should -BeTrue

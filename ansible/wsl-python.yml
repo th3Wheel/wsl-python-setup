@@ -208,9 +208,12 @@
               command -v uv >/dev/null 2>&1 && eval "$(uv generate-shell-completion bash)"
               command -v uvx >/dev/null 2>&1 && eval "$(uvx --generate-shell-completion bash)"
 
+        # !unsafe stops templating, not the command module's $VAR expansion,
+        # so both git tasks turn that off to keep a name such as 'Dev $HOME' as typed.
         - name: Read the current git identity
           ansible.builtin.command:
             argv: [git, config, --global, --get, "{{ item.key }}"]
+            expand_argument_vars: false
           loop: "{{ git_identity }}"
           loop_control:
             label: "{{ item.key }}"
@@ -221,6 +224,7 @@
         - name: Set the git identity
           ansible.builtin.command:
             argv: [git, config, --global, "{{ item.item.key }}", "{{ item.item.value }}"]
+            expand_argument_vars: false
           loop: "{{ git_current.results }}"
           loop_control:
             label: "{{ item.item.key }}"

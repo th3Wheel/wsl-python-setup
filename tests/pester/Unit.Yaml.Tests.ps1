@@ -31,7 +31,8 @@ Describe 'Write-PlaybookVar' -Tag 'Unit' {
     }
 
     It 'writes exactly the golden fixture that the playbook test also uses' {
-        $settings = Get-TestSetting -Override @{ GitUserName = "Tester O'Test"; GitUserEmail = 'tester@example.invalid' }
+        # $HOME must reach git as typed: the playbook's git tasks turn off the command module's $VAR expansion.
+        $settings = Get-TestSetting -Override @{ GitUserName = 'Tester O''Test $HOME'; GitUserEmail = 'tester@example.invalid' }
         Write-PlaybookVar -Settings $settings
         $actual = [IO.File]::ReadAllBytes($script:VarsPath)
         $expected = [IO.File]::ReadAllBytes($script:FixturePath)
