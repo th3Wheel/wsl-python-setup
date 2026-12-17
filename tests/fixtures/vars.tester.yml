@@ -7,5 +7,5 @@ python_versions:
   - '3.15'
 python_default: '3.14'
 wsl_default_user: true
-git_user_name: !unsafe 'Tester O''Test'
+git_user_name: !unsafe 'Tester O''Test $HOME'
 git_user_email: !unsafe 'tester@example.invalid'

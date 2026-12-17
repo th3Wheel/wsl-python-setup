@@ -192,10 +192,10 @@ YAML
   pass "python and python3 are ${bin}/python3 (${version})"
 
   output=$(user_value 'git config --global --get user.name')
-  [[ ${output} == "Tester O'Test" ]] || fail "git user.name is '${output}', not the value from vars.yml"
+  [[ ${output} == "Tester O'Test \$HOME" ]] || fail "git user.name is '${output}', not the value from vars.yml"
   output=$(user_value 'git config --global --get user.email')
   [[ ${output} == "tester@example.invalid" ]] || fail "git user.email is '${output}', not the value from vars.yml"
-  pass "git identity set, apostrophe intact"
+  pass "git identity set, apostrophe and \$HOME intact"
 
   grep -qx "default=${TEST_USER}" /etc/wsl.conf || fail "/etc/wsl.conf has no default=${TEST_USER}"
   pass "/etc/wsl.conf makes ${TEST_USER} the default user"
