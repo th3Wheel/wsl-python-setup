@@ -5,7 +5,7 @@ One command that does what the WSL Python setup guide walks through by hand: WSL
 ## What it does
 
 - Installs or updates WSL 2 (with no Ubuntu), and sets the GUI layer off in `%UserProfile%\.wslconfig` without touching your other settings.
-- Option B: keeps Debian's disk, swap file and crash dumps on your Dev Drive (under `-WslRoot`, `D:\WSL` by default). That folder is locked so only you, SYSTEM and Administrators can open it. If it already exists, the script first checks everything in it without following links: a junction or symbolic link anywhere inside, or anything owned by another user, stops the setup with the path to move or delete. Otherwise it locks the folder, makes everything inside inherit that, and prints a `WARN` line. Every run checks the entries inside again, also when the folder is already locked, so a run that stopped halfway through is finished by the next one. The folders between the drive root and `-WslRoot` (none for `D:\WSL`) must be real folders, not junctions or symbolic links, that only you, SYSTEM, Administrators and TrustedInstaller can change; otherwise the setup stops before it changes anything and names the folder. Missing ones are created locked like `-WslRoot`.
+- Option B: keeps Debian's disk, swap file and crash dumps on your Dev Drive (under `-WslRoot`, `D:\WSL` by default). That folder is locked so only you, SYSTEM and Administrators can open it. If it already exists, the script first checks everything in it without following links: a junction or symbolic link anywhere inside, or anything owned by another user, stops the setup with the path to move or delete. Otherwise it locks the folder, makes everything inside inherit that, and prints a `WARN` line. Every run checks the entries inside again, also when the folder is already locked, so a run that stopped halfway through is finished by the next one. The folders between the drive root and `-WslRoot` (none for `D:\WSL`) must be real folders, not junctions or symbolic links, that only you, SYSTEM, Administrators and TrustedInstaller can change; otherwise the setup stops before it changes anything and names the folder. Missing ones are created locked like `-WslRoot`, each with an `INFO` line, and listed in `created-folders.txt` in the work folder so you can undo them (see [Clean up](#clean-up)).
 - Installs Debian and creates your Linux user (you type its password yourself; the script never sees it).
 - Runs an Ansible playbook inside Debian: package upgrade and base packages, `~/code`, uv (through pipx), ruff and ty, Python 3.14 and 3.15, `~/.local/bin` first on `PATH`, bash completion, and your git name and email if you give them.
 - Makes your user Debian's default user, so `wsl -d Debian` no longer opens as root.
@@ -110,13 +110,14 @@ Everything lives in `%ProgramFiles%\WslPythonSetup` (usually `C:\Program Files\W
 - `setup-<timestamp>.log`: a log of every run.
 - `state.json`: your saved choices. `vars.yml`: the Ansible vars file (git values tagged `!unsafe`).
 - `payload\`: a copy of the script and playbook, refreshed on every run. The resume task and Ansible use this copy, never your Downloads folder.
+- `created-folders.txt`: Option B only, the folders the setup created on the way to `-WslRoot` and `-WslRoot` itself, one line each (time, a tab, the folder). See [Clean up](#clean-up).
 
 ## Clean up
 
 When you're done, from an elevated PowerShell:
 
 ```powershell
-Remove-Item -Recurse -Force "$env:ProgramFiles\WslPythonSetup"   # logs, saved choices, script copy
+Remove-Item -Recurse -Force "$env:ProgramFiles\WslPythonSetup"   # logs, saved choices, script copy (Option B: read created-folders.txt first, see below)
 Get-Item "$env:ProgramFiles\WslPythonSetup.untrusted-*"           # folders moved aside (see WARN lines), if any
 Get-ChildItem "$env:USERPROFILE\.wslconfig.bak-*"                # old .wslconfig backups; delete the ones you don't need
 ```
@@ -128,6 +129,35 @@ rmdir /s /q "<path>"
 ```
 
 `<path>` is the full path from the `WARN` line, for example `C:\Program Files\WslPythonSetup.untrusted-20261130105554`.
+
+### Folders created on the way to WslRoot (Option B)
+
+If `-WslRoot` was below folders that didn't exist yet (for example `D:\Dev\WSL` without `D:\Dev`), the setup created them with the same lock as `-WslRoot`: inheritance off, and only you, SYSTEM and Administrators can open them. Each got an `INFO` line, and `created-folders.txt` in the work folder lists them together with `-WslRoot` itself if the setup created it. Read that file before you delete the work folder (elevated PowerShell):
+
+```powershell
+Get-Content "$env:ProgramFiles\WslPythonSetup\created-folders.txt"
+```
+
+Then, from an elevated Command Prompt, for each folder on the way to `-WslRoot` (not `-WslRoot` itself), deepest first:
+
+- If you removed WSL's files and the folder is empty, delete it. `rmdir` without `/s` only deletes an empty folder:
+
+  ```bat
+  rmdir "D:\Dev"
+  ```
+
+- To keep the folder but give it back the permissions of the folder above it, turn inheritance back on, then drop the entries the setup set:
+
+  ```bat
+  icacls "D:\Dev" /inheritance:e
+  icacls "D:\Dev" /reset
+  ```
+
+  Without `/t` this changes only that folder; `-WslRoot` below it keeps its own lock.
+
+`-WslRoot` itself holds Debian's disk, swap file and crash dumps. Delete it only after `wsl --unregister <DistroName>` (which deletes Debian and everything in it), with `rmdir /s /q "<WslRoot>"`.
+
+If the setup stopped because a folder on the way could be changed by other accounts, its `ERROR` line names the folder and gives the `icacls` command that locks it like `-WslRoot`, and the two commands above undo that too. Using a folder directly on the drive, such as `D:\WSL`, avoids the question.
 
 ## Testing
 

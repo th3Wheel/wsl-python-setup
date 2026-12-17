@@ -492,6 +492,7 @@ Describe 'Get-ProcessOwnerSid and Get-SessionShellProcess (CIM mocked)' -Tag 'Un
 Describe 'Protect-WslRoot refuses a drive root before any change' -Tag 'Unit' {
     BeforeAll {
         Mock Write-Host {}
+        Mock Add-CreatedFolderRecord {}
         # Every call that could change something is mocked, so a regression can't touch a real drive.
         Mock Set-Acl {}
         Mock New-Item {}
@@ -525,6 +526,7 @@ Describe 'Protect-WslRoot refuses a drive root before any change' -Tag 'Unit' {
 Describe 'Protect-WslRoot refuses a drive-relative path before any change' -Tag 'Unit' {
     BeforeAll {
         Mock Write-Host {}
+        Mock Add-CreatedFolderRecord {}
         Mock New-Item {}
         Mock New-LockedDirectory {}
         Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
@@ -543,6 +545,7 @@ Describe 'Protect-WslRoot refuses a drive-relative path before any change' -Tag 
 Describe 'Protect-WslRoot checks the entries also when WslRoot is already locked' -Tag 'Unit' {
     BeforeAll {
         Mock Write-Host {}
+        Mock Add-CreatedFolderRecord {}
         Mock New-Item {}
         Mock New-LockedDirectory {}
         Mock Reset-InheritedAcl {}
@@ -654,11 +657,25 @@ Describe 'Assert-WslRootAncestor (attributes and permissions mocked)' -Tag 'Unit
         $script:Open = @('Z:\a')
         { Assert-WslRootAncestor -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage '*inside Z:\a, which accounts other than you*'
     }
+
+    It 'names a folder directly on the drive, and the icacls commands that lock the open folder and undo that' {
+        $script:Attributes = @{ 'Z:\a' = [IO.FileAttributes]::Directory }
+        $script:Open = @('Z:\a')
+        $message = ''
+        try { Assert-WslRootAncestor -Path 'Z:\a\WSL' } catch { $message = $_.Exception.Message }
+        $message | Should -Not -BeNullOrEmpty
+        $message.Contains('Nothing was changed.') | Should -BeTrue
+        $message.Contains('such as Z:\WSL') | Should -BeTrue
+        $lock = 'icacls "Z:\a" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *{0}:(OI)(CI)F' -f $script:UserSid
+        $message.Contains($lock) | Should -BeTrue -Because $message
+        $message.Contains('icacls "Z:\a" /inheritance:e, then icacls "Z:\a" /reset') | Should -BeTrue -Because $message
+    }
 }
 
 Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -Tag 'Unit' {
     BeforeAll {
         Mock Write-Host {}
+        Mock Add-CreatedFolderRecord {}
         Mock Get-WslRootAcl { return 'acl' }
         Mock Get-WslRootEntry { return , [System.IO.FileSystemInfo[]]@() }
         Mock Get-AncestorPath { return [string[]]@('Z:\a\b', 'Z:\a') }
@@ -701,11 +718,51 @@ Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -T
         Should -Invoke Test-WslRootLocked -ParameterFilter { $Path -eq 'Z:\a' } -Times 0 -Exactly
     }
 
+    It 'says which folders it created on the way, and notes them and WslRoot for the undo' {
+        Mock Assert-WslRootAncestor {}
+        Mock Write-StatusLine {}
+        $script:Existing = @('Z:\a')
+        Protect-WslRoot -Path 'Z:\a\b\WSL'
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter {
+            $Level -eq 'INFO' -and $Message -like 'Created Z:\a\b on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in *created-folders.txt; the README section Clean up says how to undo this.'
+        }
+        Should -Invoke Write-StatusLine -Times 0 -Exactly -ParameterFilter { $Level -eq 'INFO' -and $Message -like 'Created Z:\a *' }
+        Should -Invoke Add-CreatedFolderRecord -Times 2 -Exactly
+        Should -Invoke Add-CreatedFolderRecord -Times 1 -Exactly -ParameterFilter { $Path -eq 'Z:\a\b' }
+        Should -Invoke Add-CreatedFolderRecord -Times 1 -Exactly -ParameterFilter { $Path -eq 'Z:\a\b\WSL' }
+    }
+
     It 'stops when a folder it created on the way is not locked' {
         Mock Assert-WslRootAncestor {}
         Mock Test-WslRootLocked { return $Path -ne 'Z:\a' }
         { Protect-WslRoot -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage 'Z:\a was created by someone else*'
         @($script:Made) | Should -Be @('Z:\a')
+    }
+}
+
+Describe 'Add-CreatedFolderRecord (TestDrive only)' -Tag 'Unit' {
+    BeforeAll {
+        $script:SavedRecordPath = $script:CreatedFoldersPath
+    }
+
+    AfterAll {
+        $script:CreatedFoldersPath = $script:SavedRecordPath
+    }
+
+    It 'appends one line per folder: time, a tab, the folder' {
+        $script:CreatedFoldersPath = Join-Path -Path $TestDrive -ChildPath 'created-folders.txt'
+        Add-CreatedFolderRecord -Path 'Z:\a'
+        Add-CreatedFolderRecord -Path 'Z:\a\WSL'
+        $lines = @(Get-Content -LiteralPath $script:CreatedFoldersPath)
+        $lines.Count | Should -Be 2
+        $lines[0] | Should -Match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\tZ:\\a\z'
+        $lines[1] | Should -Match '\tZ:\\a\\WSL\z'
+    }
+
+    It 'writes nothing when there is no work folder' {
+        $script:CreatedFoldersPath = Join-Path -Path (Join-Path -Path $TestDrive -ChildPath 'missing') -ChildPath 'created-folders.txt'
+        Add-CreatedFolderRecord -Path 'Z:\a'
+        Test-Path -LiteralPath (Join-Path -Path $TestDrive -ChildPath 'missing') | Should -BeFalse
     }
 }
 
