@@ -148,6 +148,21 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         $script:Calls.Count | Should -Be 0
     }
 
+    It 'fails, and does not report success, when the distro still starts as another user' {
+        Mock Test-DistroInstalled { return $true }
+        Mock Test-DefaultUser { $script:Calls.Add('Test-DefaultUser'); return $false }
+        { Invoke-Setup -Settings (Get-TestSetting) -IsResume $true } | Should -Throw -ExpectedMessage "Debian still doesn't start as 'tester'*"
+        $script:Calls | Should -Contain 'Test-DefaultUser'
+        $script:Calls | Should -Not -Contain 'Show-Done'
+    }
+
+    It 'finishes when the distro starts as the Linux user' {
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        $script:Calls[-1] | Should -BeExactly 'Show-Done'
+        $script:Calls.IndexOf('Unregister-ResumeTask') | Should -BeGreaterThan $script:Calls.IndexOf('Test-DefaultUser')
+    }
+
     It 'does not look at the distro when WSL needs a reboot first' {
         Mock Install-WslPlatform { return $true }
         Mock Test-DistroInstalled { return $true }
