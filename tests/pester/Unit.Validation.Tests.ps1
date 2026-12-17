@@ -300,6 +300,40 @@ Describe 'Protect-WslRoot refuses a drive-relative path before any change' -Tag 
     }
 }
 
+Describe 'Protect-WslRoot checks the entries also when WslRoot is already locked' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        Mock New-Item {}
+        Mock New-LockedDirectory {}
+        Mock Reset-InheritedAcl {}
+        Mock Get-PathAttribute { return [IO.FileAttributes]::Directory }
+        Mock Test-WslRootLocked { return $true }
+        # FileInfo objects only: nothing on disk is read or changed.
+        Mock Get-WslRootEntry {
+            $base = [IO.Path]::GetTempPath()
+            return , [System.IO.FileSystemInfo[]]@(
+                (New-Object -TypeName System.IO.FileInfo -ArgumentList ([IO.Path]::Combine($base, 'clean.vhdx'))),
+                (New-Object -TypeName System.IO.FileInfo -ArgumentList ([IO.Path]::Combine($base, 'stale.vhdx'))))
+        }
+    }
+
+    It 'resets only the entry that an interrupted run left with its own permissions' {
+        Mock Test-InheritedAclCurrent { return $Item.Name -eq 'clean.vhdx' }
+        Protect-WslRoot -Path 'Z:\WSL'
+        Should -Invoke Test-InheritedAclCurrent -Times 2 -Exactly
+        Should -Invoke Reset-InheritedAcl -Times 1 -Exactly -ParameterFilter { $Item.Name -eq 'stale.vhdx' }
+        Should -Invoke Reset-InheritedAcl -Times 0 -Exactly -ParameterFilter { $Item.Name -eq 'clean.vhdx' }
+        Should -Invoke Get-WslRootEntry -Times 1 -Exactly
+    }
+
+    It 'resets nothing when every entry already inherits from WslRoot' {
+        Mock Test-InheritedAclCurrent { return $true }
+        Protect-WslRoot -Path 'Z:\WSL'
+        Should -Invoke Test-InheritedAclCurrent -Times 2 -Exactly
+        Should -Invoke Reset-InheritedAcl -Times 0 -Exactly
+    }
+}
+
 Describe 'Get-ProtectedFolderAcl (in memory only)' -Tag 'Unit' {
     It 'builds a protected ACL with full control for the given SIDs and the given owner' -Skip:(-not (Test-WindowsHost)) {
         $acl = Get-LockedFolderAcl
