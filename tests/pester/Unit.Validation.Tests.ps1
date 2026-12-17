@@ -126,12 +126,34 @@ Describe 'Test-SetupSetting' -Tag 'Unit' {
     }
 
     Context 'WslRoot (Option B)' {
-        It 'accepts <Root>' -ForEach @(
-            @{ Root = 'D:\WSL' }
-            @{ Root = 'e:\Dev Drive\WSL' }
-            @{ Root = 'D:\' }
+        It 'accepts <Root> on Dev Drive <Letter>' -ForEach @(
+            @{ Root = 'D:\WSL'; Letter = 'D' }
+            @{ Root = 'e:\Dev Drive\WSL'; Letter = 'E' }
+            @{ Root = 'E:\WSL'; Letter = 'e' }
+            @{ Root = 'D:\'; Letter = 'D' }
         ) {
-            Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = $Root }) | Should -BeTrue
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; DevDriveLetter = $Letter; WslRoot = $Root }) | Should -BeTrue
+        }
+
+        It 'rejects <Root> when the Dev Drive is <Letter>:' -ForEach @(
+            @{ Root = 'C:\WSL'; Letter = 'D' }
+            @{ Root = 'd:\WSL'; Letter = 'E' }
+            @{ Root = 'E:\'; Letter = 'D' }
+        ) {
+            $settings = Get-TestSetting -Override @{ Option = 'B'; DevDriveLetter = $Letter; WslRoot = $Root }
+            { Test-SetupSetting -Settings $settings } | Should -Throw -ExpectedMessage "*WslRoot '$Root' is on drive*but the Dev Drive is $($Letter.ToUpperInvariant()):*"
+        }
+
+        It 'rejects -DevDriveLetter D -WslRoot C:\WSL -UseDefaults once resolved' {
+            Mock Write-Host {}
+            $given = Get-GivenParameter -Override @{ Option = 'B'; DevDriveLetter = 'D'; WslRoot = 'C:\WSL' }
+            $s = Resolve-SetupSetting -Bound @{ Option = $true; DevDriveLetter = $true; WslRoot = $true } -Given $given -Ask $false
+            $s.WslRoot | Should -BeExactly 'C:\WSL'
+            { Test-SetupSetting -Settings $s } | Should -Throw -ExpectedMessage '*is on drive C:, but the Dev Drive is D:*'
+        }
+
+        It 'ignores the Dev Drive letter for Option A' {
+            Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'A'; DevDriveLetter = 'E'; WslRoot = '' }) | Should -BeTrue
         }
 
         It 'rejects <Root>' -ForEach @(
