@@ -105,6 +105,65 @@ Describe 'Install-WslPython.cmd passes arguments through (-DryRun)' -Tag 'Window
         $result.Output -join "`n" | Should -Match 'ERROR .*must be one of PythonVersions'
     }
 
+    It 'runs the launcher''s own elevation command from a folder named "x (1)" and keeps "Alice & Bob!" whole' {
+        # The runner is already elevated, so the launcher never reaches that command by itself. The test takes
+        # the PowerShell command from the .cmd as it stands, so it runs the very same cmd.exe command line,
+        # and swaps only -Verb RunAs for waiting on the window and capturing what it prints.
+        $folder = Join-Path -Path $script:Scratch -ChildPath 'x (1)'
+        $null = New-Item -ItemType Directory -Path $folder
+        Copy-Item -LiteralPath $script:Launcher -Destination $folder
+        Copy-Item -LiteralPath (Get-SetupScriptPath) -Destination $folder
+        $copy = Join-Path -Path $folder -ChildPath 'Install-WslPython.cmd'
+
+        $lines = @(Get-Content -LiteralPath $script:Launcher | Where-Object -FilterScript { $_ -match 'Start-Process' })
+        $lines.Count | Should -Be 1 -Because 'the launcher elevates with one Start-Process line'
+        $match = [regex]::Match($lines[0], '^powershell\.exe -NoProfile -Command "(?<command>[^"]+)"$')
+        $match.Success | Should -BeTrue -Because "the elevation line must keep its shape: $($lines[0])"
+        $command = $match.Groups['command'].Value
+        $command | Should -BeLike "*-ArgumentList ('/d /v:off /s /c ' + *"
+        $command | Should -BeLike '* -Verb RunAs'
+        $command = $command.Replace('Start-Process ', '$p = Start-Process ')
+        $command = $command.Substring(0, $command.Length - ' -Verb RunAs'.Length) +
+        ' -Wait -PassThru -NoNewWindow -RedirectStandardInput $env:WSLPY_TEST_IN -RedirectStandardOutput $env:WSLPY_TEST_OUT -RedirectStandardError $env:WSLPY_TEST_ERR; exit [int]$p.ExitCode'
+
+        $inFile = Join-Path -Path $script:Scratch -ChildPath 'elevated-in.txt'
+        $outFile = Join-Path -Path $script:Scratch -ChildPath 'elevated-out.txt'
+        $errFile = Join-Path -Path $script:Scratch -ChildPath 'elevated-err.txt'
+        # Empty stdin, so the launcher's final pause returns at once.
+        [IO.File]::WriteAllText($inFile, '')
+
+        $start = New-Object -TypeName System.Diagnostics.ProcessStartInfo
+        $start.FileName = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $start.Arguments = '-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $start.UseShellExecute = $false
+        # What the first, unelevated pass of the launcher stores before it elevates.
+        $start.EnvironmentVariables['WSLPY_SELF'] = $copy
+        $start.EnvironmentVariables['WSLPY_ARGS'] = '-GitUserName "Alice & Bob!" -PythonVersions 3.14,3.15 -DryRun'
+        $start.EnvironmentVariables['WSLPY_TEST_IN'] = $inFile
+        $start.EnvironmentVariables['WSLPY_TEST_OUT'] = $outFile
+        $start.EnvironmentVariables['WSLPY_TEST_ERR'] = $errFile
+        $process = [System.Diagnostics.Process]::Start($start)
+        if (-not $process.WaitForExit(300000)) {
+            $process.Kill()
+            throw 'The elevation command did not finish within 5 minutes.'
+        }
+        $exitCode = $process.ExitCode
+
+        $output = @()
+        if (Test-Path -LiteralPath $outFile) { $output = @(Get-Content -LiteralPath $outFile) }
+        $errors = ''
+        if (Test-Path -LiteralPath $errFile) { $errors = (Get-Content -LiteralPath $errFile) -join [Environment]::NewLine }
+        Write-Information -MessageData (($output -join [Environment]::NewLine) + [Environment]::NewLine + $errors) -InformationAction Continue
+
+        $exitCode | Should -Be 0 -Because $errors
+        $line = @($output | Where-Object -FilterScript { $_ -like 'DRYRUN-SETTINGS *' } | Select-Object -First 1)
+        $line.Count | Should -Be 1 -Because 'the elevated pass must reach the dry run'
+        $settings = $line[0].Substring('DRYRUN-SETTINGS '.Length) | ConvertFrom-Json
+        $settings.GitUserName | Should -BeExactly 'Alice & Bob!'
+        @($settings.PythonVersions) | Should -Be @('3.14', '3.15')
+        $output -join "`n" | Should -Not -Match 'Still no administrator rights|Asking for administrator rights'
+    }
+
     It 'changed nothing: no work folder, no .wslconfig change, no resume task' {
         Test-Path -LiteralPath $script:WorkFolder | Should -Be $script:WorkFolderBefore
         $hash = if (Test-Path -LiteralPath $script:WslConfig) { (Get-FileHash -LiteralPath $script:WslConfig).Hash } else { '' }
