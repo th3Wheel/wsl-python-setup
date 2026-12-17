@@ -219,6 +219,23 @@ Describe 'Resolve-SetupSetting precedence' -Tag 'Unit' {
         Should -Invoke Write-Host -ParameterFilter { [string]$Object -like '*only apply to Option B*' } -Times 1 -Exactly
     }
 
+    Context 'Get-WslRootPattern' {
+        It 'accepts paths on the given drive only, in either case' {
+            $pattern = Get-WslRootPattern -DriveLetter 'd'
+            'D:\WSL' | Should -Match $pattern
+            'd:\Dev\WSL' | Should -Match $pattern
+            'C:\WSL' | Should -Not -Match $pattern
+            'D:WSL' | Should -Not -Match $pattern
+            "D:\WSL`n" | Should -Not -Match $pattern
+        }
+
+        It 'keeps the rest of WslRootPattern' {
+            $pattern = Get-WslRootPattern -DriveLetter 'E'
+            $pattern | Should -BeExactly ('^[Ee]:' + $script:WslRootPattern.Substring('^[A-Za-z]:'.Length))
+            'E:\a|b' | Should -Not -Match $pattern
+        }
+    }
+
     Context 'interactive answers (Read-Host mocked)' {
         BeforeEach {
             $script:Answers = New-Object -TypeName 'System.Collections.Generic.Queue[string]'
@@ -251,6 +268,18 @@ Describe 'Resolve-SetupSetting precedence' -Tag 'Unit' {
             $s.LinuxUserChosen | Should -BeTrue
             @($s.PythonVersions) | Should -Be @('3.14', '3.15')
             $s.DefaultPython | Should -BeExactly '3.15'
+            Test-SetupSetting -Settings $s | Should -BeTrue
+        }
+
+        It 'asks again, before the other questions, when the folder for WSL files is on another drive than the Dev Drive' {
+            Mock Write-StatusLine {}
+            # Option, letter, folder (C:, then d:), distribution, user, versions, default, git name, git email.
+            foreach ($answer in @('B', 'D', 'C:\WSL', 'd:\Dev\WSL', '', '', '', '', '', '')) { $script:Answers.Enqueue($answer) }
+            $s = Resolve-SetupSetting -Bound @{} -Given (Get-GivenParameter) -Ask $true
+            $script:Answers.Count | Should -Be 0
+            $s.WslRoot | Should -BeExactly 'd:\Dev\WSL'
+            Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like "'C:\WSL' isn't valid. Type a full path on the Dev Drive, such as D:\WSL." }
+            Should -Invoke Read-Host -Times 2 -Exactly -ParameterFilter { $Prompt -like 'Folder for WSL files*' }
             Test-SetupSetting -Settings $s | Should -BeTrue
         }
 
