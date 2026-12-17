@@ -39,7 +39,9 @@ exit /b %WSLPY_RC%
 :elevate
 echo Asking for administrator rights...
 rem The path and arguments travel in environment variables, so quotes in them can't break the command.
-powershell.exe -NoProfile -Command "Start-Process -FilePath $env:WSLPY_SELF -ArgumentList ('--wslpy-elevated ' + $env:WSLPY_ARGS) -Verb RunAs"
+rem The system cmd.exe runs this file with /s /c and one outer quote pair around the whole command:
+rem /s strips exactly that pair, so a ( in the folder name or quotes in the arguments stay intact.
+powershell.exe -NoProfile -Command "$q = [char]34; Start-Process -FilePath ($env:SystemRoot + '\System32\cmd.exe') -ArgumentList ('/d /s /c ' + $q + $q + $env:WSLPY_SELF + $q + ' --wslpy-elevated ' + $env:WSLPY_ARGS + $q) -Verb RunAs"
 if errorlevel 1 (
     echo ERROR: Could not get administrator rights. Right-click Install-WslPython.cmd and choose Run as administrator.
     pause
