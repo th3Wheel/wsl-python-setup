@@ -1,0 +1,40 @@
+name: AI attribution policy
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  ai-attribution:
+    name: Validate AI trailers
+    runs-on: windows-latest
+    steps:
+      - name: Validate PR commits
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $json = gh api --paginate "repos/$env:REPO/pulls/$env:PR_NUMBER/commits?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to retrieve commits' }
+          $commits = @($json | ConvertFrom-Json)
+          if ($commits.Count -eq 0) { throw 'No commits returned' }
+          $allowed = @('GitHub Copilot', 'Claude Code', 'None')
+          $failures = @()
+          foreach ($commit in $commits) {
+            $lines = @(([string]$commit.commit.message) -split "`r?`n")
+            $lastBlock = @()
+            for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+              if ([string]::IsNullOrWhiteSpace($lines[$i])) { if ($lastBlock.Count) { break }; continue }
+              $lastBlock = @($lines[$i]) + $lastBlock
+            }
+            $matches = @($lastBlock | Where-Object { $_ -cmatch '^AI-Assisted-By: (.+)$' })
+            if ($matches.Count -ne 1) { $failures += "$($commit.sha): expected one AI-Assisted-By trailer"; continue }
+            $value = $matches[0].Substring('AI-Assisted-By: '.Length)
+            if ($allowed -cnotcontains $value) { $failures += "$($commit.sha): invalid attribution value" }
+          }
+          if ($failures.Count) { $failures | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+          Write-Host "Validated $($commits.Count) commit(s)."
