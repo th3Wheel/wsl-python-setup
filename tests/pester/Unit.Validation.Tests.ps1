@@ -596,6 +596,33 @@ Describe 'Protect-WslRoot checks the entries also when WslRoot is already locked
         Should -Invoke Test-InheritedAclCurrent -Times 2 -Exactly
         Should -Invoke Reset-InheritedAcl -Times 0 -Exactly
     }
+
+    It 'reports a reset in a WslRoot with braces in its name, such as <Root>, after the permissions changed' -ForEach @(
+        @{ Root = 'Z:\{0}' }
+        @{ Root = 'Z:\a}{b' }
+    ) {
+        Mock Test-InheritedAclCurrent { return $Item.Name -eq 'clean.vhdx' }
+        Mock Write-StatusLine {}
+        { Protect-WslRoot -Path $Root } | Should -Not -Throw
+        $expected = '{0} was locked, but 1 of the 2 entries in it*' -f $Root
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like $expected }
+    }
+
+    # Set-Acl exists only on Windows, so this one runs in the Windows legs of CI (mocked there too).
+    It 'reports the lock of an existing WslRoot with braces in its name, such as <Root>' -Skip:(-not (Test-WindowsHost)) -ForEach @(
+        @{ Root = 'Z:\{0}' }
+        @{ Root = 'Z:\a}{b' }
+    ) {
+        Mock Test-WslRootLocked { return $false }
+        Mock Get-WslRootAcl { return 'acl' }
+        Mock Set-Acl {}
+        Mock Test-InheritedAclCurrent { return $true }
+        Mock Write-StatusLine {}
+        { Protect-WslRoot -Path $Root } | Should -Not -Throw
+        Should -Invoke Set-Acl -Times 1 -Exactly
+        $expected = 'Changed the permissions of the existing {0} and reset 0 of the 2 entries in it*' -f $Root
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like $expected }
+    }
 }
 
 Describe 'Get-AncestorPath' -Tag 'Unit' {

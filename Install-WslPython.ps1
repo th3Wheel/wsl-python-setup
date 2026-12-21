@@ -1049,11 +1049,12 @@ function Protect-WslRoot {
     catch {
         throw "Could not lock $Path ($($_.Exception.Message)). Fix its permissions, or choose another -WslRoot."
     }
+    # The path goes in as a format argument: a { or } in it (the path check allows them) would break the format string.
     if (-not $rootLocked) {
-        Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing ${Path} and reset {0} of the {1} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $resetCount, $entries.Count)
+        Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing {2} and reset {0} of the {1} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $resetCount, $entries.Count, $Path)
     }
     elseif ($resetCount -gt 0) {
-        Write-StatusLine -Level WARN -Message ("$Path was locked, but {0} of the {1} entries in it didn't take their permissions from it (an earlier run may have stopped halfway): reset them, so only you, SYSTEM and Administrators can open them." -f $resetCount, $entries.Count)
+        Write-StatusLine -Level WARN -Message ("{2} was locked, but {0} of the {1} entries in it didn't take their permissions from it (an earlier run may have stopped halfway): reset them, so only you, SYSTEM and Administrators can open them." -f $resetCount, $entries.Count, $Path)
     }
     else {
         Write-StatusLine -Level OK -Message "$Path is open only to you, SYSTEM and Administrators."
