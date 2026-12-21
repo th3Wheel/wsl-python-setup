@@ -77,7 +77,7 @@ Start from the `clean` snapshot. Below, `D:` stands for your Dev Drive letter.
 - [ ] Run `Install-WslPython.cmd`, Option `B`, your Dev Drive letter, Enter for `WslRoot` (`D:\WSL`), same git answers as Option A.
 - [ ] Everything from Option A again: reboot and resume, password prompt, the Program Files question, playbook summary, the checks in a new terminal, the second run with `changed=0`, task gone, logs.
 - [ ] Debian's disk is on the Dev Drive: `D:\WSL\Debian\ext4.vhdx` exists, and `wsl --list --verbose` shows `Debian` with version `2`.
-- [ ] `%UserProfile%\.wslconfig` has `swapFile=D:\\WSL\\swap.vhdx`, `crashDumpFolder=D:\\WSL\\crashes` and, under `[general]`, `distributionInstallPath=D:\\WSL`.
+- [ ] `%UserProfile%\.wslconfig` has `swapFile=D:\\WSL\\swap.vhdx` and `crashDumpFolder=D:\\WSL\\crashes`, and no `distributionInstallPath`: the setup doesn't write that key, which would move every later distro (Debian goes to `D:\WSL\Debian` through `wsl --install --location`).
 - [ ] **WslRoot ACL**, in an elevated PowerShell:
 
   ```powershell

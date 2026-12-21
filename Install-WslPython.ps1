@@ -1533,11 +1533,12 @@ function Update-WslConfigFile {
 
     $wanted = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $wanted.Add(@('wsl2', 'guiApplications', 'false'))
+    # No [general] distributionInstallPath: it would move every future distro, and Install-Distro
+    # already passes --location for this one.
     if ($Settings.Option -eq 'B') {
         $root = $Settings.WslRoot
         $wanted.Add(@('wsl2', 'swapFile', ((Join-Path -Path $root -ChildPath 'swap.vhdx').Replace('\', '\\'))))
         $wanted.Add(@('wsl2', 'crashDumpFolder', ((Join-Path -Path $root -ChildPath 'crashes').Replace('\', '\\'))))
-        $wanted.Add(@('general', 'distributionInstallPath', $root.Replace('\', '\\')))
     }
     $changed = $false
     foreach ($item in $wanted) {
