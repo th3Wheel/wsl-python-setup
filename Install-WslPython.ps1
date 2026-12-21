@@ -1564,7 +1564,12 @@ function Update-WslConfigFile {
     $runningNames = @($running.Output | Where-Object -FilterScript { $_.Trim() -ne '' })
     if ($running.ExitCode -eq 0 -and $runningNames.Count -gt 0) {
         Write-StatusLine -Level WARN -Message 'WSL is running; shutting it down so the new settings apply. Open WSL shells and VS Code windows connected to WSL will close.'
-        $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--shutdown')
+    }
+    # Shut down even when no distro runs: the WSL 2 VM stays up for a while after its last distro stops,
+    # and a distro started in it would miss the new settings.
+    $shutdown = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--shutdown') -AllowFailure
+    if ($shutdown.ExitCode -ne 0) {
+        Write-StatusLine -Level WARN -Message ('wsl --shutdown failed (exit code {0}), so the new settings may not apply yet. If {1} later lacks them, run wsl --shutdown yourself, then start {1} again.' -f $shutdown.ExitCode, $Settings.DistroName)
     }
 }
 

@@ -116,4 +116,43 @@ Describe 'Update-WslConfigFile' -Tag 'Unit' {
         @($lines | Where-Object -FilterScript { $_ -match 'distributionInstallPath' }) | Should -Be @('distributionInstallPath=E:\\Distros')
         $lines[0] | Should -BeExactly '[general]'
     }
+
+    Context 'shutting WSL down' {
+        BeforeEach {
+            $script:RunningOutput = @()
+            $script:ShutdownExit = 0
+            Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--list' } {
+                return [pscustomobject]@{ ExitCode = 0; Output = $script:RunningOutput }
+            }
+            Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--shutdown' } {
+                return [pscustomobject]@{ ExitCode = $script:ShutdownExit; Output = @() }
+            }
+        }
+
+        It 'shuts WSL down after a change even when no distro runs, without the warning' {
+            Update-WslConfigFile -Settings (Get-TestSetting)
+            Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--shutdown' -and $AllowFailure }
+            Should -Invoke Write-Host -Times 0 -Exactly -ParameterFilter { [string]$Object -like '*WARN*' }
+        }
+
+        It 'warns, then shuts WSL down, when a distro runs' {
+            $script:RunningOutput = @('Debian', '')
+            Update-WslConfigFile -Settings (Get-TestSetting)
+            Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*WARN*WSL is running; shutting it down*' }
+            Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--shutdown' }
+        }
+
+        It 'warns, and carries on, when wsl --shutdown fails' {
+            $script:ShutdownExit = 1
+            { Update-WslConfigFile -Settings (Get-TestSetting) } | Should -Not -Throw
+            Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*WARN*wsl --shutdown failed (exit code 1)*Debian*' }
+        }
+
+        It 'leaves WSL running when the file already has the settings' {
+            Update-WslConfigFile -Settings (Get-TestSetting)
+            Update-WslConfigFile -Settings (Get-TestSetting)
+            Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--shutdown' }
+            Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*OK*already has the needed settings*' }
+        }
+    }
 }
