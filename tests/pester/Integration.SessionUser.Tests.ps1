@@ -37,7 +37,7 @@ Describe 'Assert-SessionUser on an elevated runner' -Tag 'WindowsIntegration' -S
         if ($shells.Sids.Count -gt 0) { $shown = $shells.Sids -join ', ' }
         Write-Information -MessageData "Desktop shells in this session: $($shells.ShellCount); owners: $shown" -InformationAction Continue
         $shells.Sids.Count | Should -BeLessOrEqual $shells.ShellCount
-        if ($shells.ShellCount -gt 0) { $shells.Sids.Count | Should -BeGreaterThan 0 -Because 'the elevated job can read the owner of its own desktop' }
+        $shells.OwnerCount | Should -Be $shells.ShellCount -Because 'the elevated job can read the owner of every desktop shell in its session'
         foreach ($owner in $shells.Sids) {
             $owner | Should -BeExactly (Get-CurrentUserSid)
         }

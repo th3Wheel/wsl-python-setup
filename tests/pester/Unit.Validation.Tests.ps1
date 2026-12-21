@@ -333,7 +333,7 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
 
         It 'refuses, naming both accounts, when the prompt was approved with another account' {
             Mock Get-SessionSignedInSid { return $script:Other }
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Me) } }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Me) } }
             { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
             Should -Invoke Get-SessionShellOwner -Times 0 -Exactly
         }
@@ -345,23 +345,33 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
         }
 
         It 'passes when the desktop belongs to the elevated account' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Me) } }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Me) } }
             { Assert-SessionUser } | Should -Not -Throw
         }
 
-        It 'passes when one of several desktop shells belongs to the elevated account' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; Sids = [string[]]@($script:Other, $script:Me) } }
+        It 'passes when several desktop shells all belong to the elevated account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; OwnerCount = 2; Sids = [string[]]@($script:Me) } }
             { Assert-SessionUser } | Should -Not -Throw
+        }
+
+        It 'refuses desktop shells of two accounts, even when one of them is the elevated account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; OwnerCount = 2; Sids = [string[]]@($script:Other, $script:Me) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found desktop shells of more than one account in this session (TESTPC\1002, TESTPC\1001)$script:Unverified"
         }
 
         It 'refuses, naming both accounts, when the desktop belongs to another account' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Other) } }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Other) } }
             { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
         }
 
         It 'refuses when it finds desktop shells but can read none of their owners' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; Sids = [string[]]@() } }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; OwnerCount = 0; Sids = [string[]]@() } }
             { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found 2 desktop shell(s) in this session but could not read who owns them$script:Unverified"
+        }
+
+        It 'refuses when one desktop shell''s owner can''t be read, even though the others are the elevated account' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 3; OwnerCount = 2; Sids = [string[]]@($script:Me) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found 3 desktop shell(s) in this session but could not read who owns 1 of them$script:Unverified"
         }
 
         It 'refuses when the desktop shells can''t be listed' {
@@ -369,26 +379,32 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
             { Assert-SessionUser } | Should -Throw -ExpectedMessage "Could not tell who is signed in to this desktop (WMI is not available)$script:Unverified"
         }
 
-        It 'passes only when it confirms that the session has no desktop shell (CI runner, service)' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; Sids = [string[]]@() } }
-            { Assert-SessionUser } | Should -Not -Throw
+        It 'refuses when it finds no desktop shell, since a signed-in session can run without one' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; OwnerCount = 0; Sids = [string[]]@() } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Could not read who is signed in to this session (WTSQuerySessionInformation failed), and found no desktop shell to compare with instead$script:Unverified"
             Should -Invoke Get-SessionShellOwner -Times 1 -Exactly
         }
     }
 
-    Context 'the session has no user (session 0)' {
+    Context 'Windows confirms that the session has no user (session 0, a CI runner)' {
         BeforeAll {
             Mock Get-SessionSignedInSid { return '' }
         }
 
-        It 'passes when there is no desktop shell either' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; Sids = [string[]]@() } }
+        It 'passes only then, when there is no desktop shell either' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 0; OwnerCount = 0; Sids = [string[]]@() } }
             { Assert-SessionUser } | Should -Not -Throw
+            Should -Invoke Get-SessionShellOwner -Times 1 -Exactly
         }
 
         It 'still compares the owner of a desktop shell it finds' {
-            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; Sids = [string[]]@($script:Other) } }
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Other) } }
             { Assert-SessionUser } | Should -Throw -ExpectedMessage '*but TESTPC\1002 is signed in*'
+        }
+
+        It 'still refuses a desktop shell whose owner can''t be read' {
+            Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; OwnerCount = 1; Sids = [string[]]@($script:Me) } }
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found 2 desktop shell(s) in this session but could not read who owns 1 of them$script:Unverified"
         }
 
         It 'refuses when the desktop shells can''t be listed' {
@@ -433,11 +449,12 @@ Describe 'Get-SessionShellOwner (process list mocked)' -Tag 'Unit' {
         $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
     }
 
-    It 'counts every shell, also those whose owner it cannot read, and returns each owner once' {
+    It 'counts every shell and every owner it read, and returns each owner once' {
         Mock Get-SessionShellProcess { return @([pscustomobject]@{ ProcessId = 1 }, [pscustomobject]@{ ProcessId = 2 }, [pscustomobject]@{ ProcessId = 3 }) }
         Mock Get-ProcessOwnerSid { if ($Process.ProcessId -eq 3) { return '' } else { return $script:Me } }
         $result = Get-SessionShellOwner
         $result.ShellCount | Should -Be 3
+        $result.OwnerCount | Should -Be 2
         @($result.Sids) | Should -Be @($script:Me)
     }
 
@@ -446,6 +463,7 @@ Describe 'Get-SessionShellOwner (process list mocked)' -Tag 'Unit' {
         Mock Get-ProcessOwnerSid { return '' }
         $result = Get-SessionShellOwner
         $result.ShellCount | Should -Be 2
+        $result.OwnerCount | Should -Be 0
         @($result.Sids).Count | Should -Be 0
     }
 
@@ -454,6 +472,7 @@ Describe 'Get-SessionShellOwner (process list mocked)' -Tag 'Unit' {
         Mock Get-ProcessOwnerSid { throw 'not reached' }
         $result = Get-SessionShellOwner
         $result.ShellCount | Should -Be 0
+        $result.OwnerCount | Should -Be 0
         @($result.Sids).Count | Should -Be 0
     }
 

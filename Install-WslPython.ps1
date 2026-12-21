@@ -34,9 +34,10 @@
     .wslconfig and the resume task would belong to that other account. The
     check compares the elevated account with the user Windows records for the
     same session (or, if that can't be read, with the owner of the desktop,
-    explorer.exe). If neither can be read, the script stops too. Only a session
-    with no user and no desktop at all, such as a CI runner, has nobody to
-    compare with and is let through.
+    explorer.exe: every desktop shell's owner must be readable, and all the
+    same account). If neither can be read, the script stops too. Only a session
+    that Windows confirms has no user, and that has no desktop either, such as
+    a CI runner, has nobody to compare with and is let through.
 
 .PARAMETER Option
     A = no Dev Drive (Debian goes to WSL's default place on C:).
@@ -2127,9 +2128,10 @@ function Get-SessionShellOwner {
     .SYNOPSIS
         Counts the desktop shells (explorer.exe) in this process's session and returns the owners it could read.
     .DESCRIPTION
-        Returns ShellCount (every shell found, also those whose owner couldn't be read) and Sids
-        (each owner once). ShellCount 0 means the session has no desktop (a CI runner or a
-        service). Throws when the shells can't be listed at all.
+        Returns ShellCount (every shell found, also those whose owner couldn't be read),
+        OwnerCount (the shells whose owner could be read) and Sids (each owner once).
+        ShellCount 0 means the session has no desktop (a CI runner or a service). Throws when
+        the shells can't be listed at all.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -2137,12 +2139,16 @@ function Get-SessionShellOwner {
     $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
     $shells = @(Get-SessionShellProcess -SessionId $sessionId)
     $sids = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $ownerCount = 0
     foreach ($shell in $shells) {
         $sid = Get-ProcessOwnerSid -Process $shell
-        if ($sid -ne '' -and -not $sids.Contains($sid)) { $sids.Add($sid) }
+        if ($sid -eq '') { continue }
+        $ownerCount++
+        if (-not $sids.Contains($sid)) { $sids.Add($sid) }
     }
     return [pscustomobject]@{
         ShellCount = $shells.Count
+        OwnerCount = $ownerCount
         Sids       = [string[]]$sids.ToArray()
     }
 }
@@ -2174,22 +2180,29 @@ function Assert-SessionUser {
         for that account instead. The run's account is compared with the user Windows
         records for this session (Get-SessionSignedInSid). When that can't be read, or the
         session has no user, the owners of this session's desktop shells are compared
-        instead. The run is let through without a comparison only when the session has
-        no user and no desktop shell at all (a CI runner or a service). A desktop whose
-        owner can't be read, or a lookup that fails, stops the run: the check fails closed.
+        instead: every shell's owner must be readable, and all must be the same account.
+        The run is let through without a comparison only when Windows confirmed that the
+        session has no user and no desktop shell was found (a CI runner or a service).
+        A failed lookup with no desktop shell, a shell whose owner can't be read, shells of
+        more than one account, or shells that can't be listed stop the run: the check fails closed.
     #>
     [CmdletBinding()]
     param()
+    $nextStep = 'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.'
+    $unverified = "so the setup can't rule out that the administrator prompt was approved with another account. "
     $current = Get-CurrentUserSid
-    $signedIn = $null
+    $signedIn = ''
+    $lookupError = ''
     try {
-        $signedIn = Get-SessionSignedInSid
+        $signedIn = [string](Get-SessionSignedInSid)
     }
     catch {
-        Write-Verbose -Message "Could not read the session's user, so the desktop shells are checked instead: $_"
+        $lookupError = $_.Exception.Message
+        if ($lookupError -eq '') { $lookupError = 'unknown error' }
+        Write-Verbose -Message "Could not read the session's user, so the desktop shells are checked instead: $lookupError"
     }
     $candidates = [string[]]@()
-    if ($null -ne $signedIn -and $signedIn -ne '') {
+    if ($lookupError -eq '' -and $signedIn -ne '') {
         $candidates = [string[]]@($signedIn)
     }
     else {
@@ -2197,25 +2210,34 @@ function Assert-SessionUser {
             $shells = Get-SessionShellOwner
         }
         catch {
-            throw ("Could not tell who is signed in to this desktop ($($_.Exception.Message)), so the setup can't rule out that the administrator prompt was approved with another account. " +
-                'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+            throw ("Could not tell who is signed in to this desktop ($($_.Exception.Message)), " + $unverified + $nextStep)
         }
         if ($shells.ShellCount -eq 0) {
-            Write-Verbose -Message 'No signed-in user and no desktop shell in this session, so there is nobody to compare with.'
+            if ($lookupError -ne '') {
+                # A signed-in session can run without explorer.exe, so no shell proves nothing here.
+                throw ("Could not read who is signed in to this session ($lookupError), and found no desktop shell to compare with instead, " + $unverified + $nextStep)
+            }
+            Write-Verbose -Message 'Windows reports no user for this session, and it has no desktop shell, so there is nobody to compare with.'
             return
         }
-        if ($shells.Sids.Count -eq 0) {
-            throw (("Found {0} desktop shell(s) in this session but could not read who owns them, so the setup can't rule out that the administrator prompt was approved with another account. " -f $shells.ShellCount) +
-                'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+        if ($shells.OwnerCount -ne $shells.ShellCount) {
+            $unread = $shells.ShellCount - $shells.OwnerCount
+            $which = 'them'
+            if ($shells.OwnerCount -gt 0) { $which = '{0} of them' -f $unread }
+            throw (("Found {0} desktop shell(s) in this session but could not read who owns {1}, " -f $shells.ShellCount, $which) + $unverified + $nextStep)
         }
-        $candidates = $shells.Sids
+        if ($shells.Sids.Count -ne 1) {
+            $owners = @($shells.Sids | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
+            throw ("Found desktop shells of more than one account in this session ($owners), so the setup can't tell which account is signed in, " + $unverified + $nextStep)
+        }
+        $candidates = [string[]]$shells.Sids
     }
     if ($candidates -contains $current) { return }
     $signedInNames = @($candidates | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
     $elevated = ConvertTo-AccountName -Sid $current
     throw ("This window runs as $elevated, but $signedInNames is signed in to this desktop: the administrator prompt was approved with another account. " +
         "The setup would install WSL, change .wslconfig and register the resume task for $elevated, not for $signedInNames. " +
-        'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.')
+        $nextStep)
 }
 
 function Wait-ResumeWindow {
