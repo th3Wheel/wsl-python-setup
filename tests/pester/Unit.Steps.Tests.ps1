@@ -135,20 +135,40 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         }
         Mock Assert-DistroAnsibleCore { $script:Calls.Add('Assert-DistroAnsibleCore') }
         Mock Test-DefaultUser { $script:Calls.Add('Test-DefaultUser'); return $true }
-        Mock Install-WslPlatform { return $false }
+        Mock Install-WslPlatform { $script:Calls.Add('Install-WslPlatform'); return $script:PlatformNeedsReboot }
+        Mock Test-WslPlatformReady { return $script:PlatformReady }
         Mock Read-YesNo { throw 'Read-YesNo must not be called with UseDefaults' }
     }
 
     BeforeEach {
         $script:Calls.Clear()
+        $script:PlatformReady = $true
+        $script:PlatformNeedsReboot = $false
     }
 
-    It 'checks an existing distro before the Dev Drive, .wslconfig or any package' {
+    It 'checks an existing distro before the WSL platform step, the Dev Drive, .wslconfig or any package' {
         Mock Test-DistroInstalled { return $true }
         Invoke-Setup -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = 'D:\WSL' }) -IsResume $false
         $script:Calls[0] | Should -BeExactly 'Assert-DistroAnsibleCore'
+        $script:Calls[1] | Should -BeExactly 'Install-WslPlatform'
         @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
-        $script:Calls.IndexOf('Initialize-DevDrive') | Should -BeGreaterThan 0
+        $script:Calls.IndexOf('Initialize-DevDrive') | Should -BeGreaterThan 1
+    }
+
+    It 'checks an existing distro right after the WSL platform step when WSL was not ready before it' {
+        $script:PlatformReady = $false
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        Should -Invoke Test-DistroInstalled -Times 1 -Exactly
+        @($script:Calls)[0..1] | Should -Be @('Install-WslPlatform', 'Assert-DistroAnsibleCore')
+        @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
+    }
+
+    It 'runs no WSL update when the check stops an existing distro' {
+        Mock Test-DistroInstalled { return $true }
+        Mock Assert-DistroAnsibleCore { throw 'Debian 12 is too old' }
+        { Invoke-Setup -Settings (Get-TestSetting) -IsResume $false } | Should -Throw -ExpectedMessage 'Debian 12 is too old'
+        Should -Invoke Install-WslPlatform -Times 0 -Exactly
     }
 
     It 'checks a new distro right after installing it, before any package or user' {
@@ -182,10 +202,11 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
     }
 
     It 'does not look at the distro when WSL needs a reboot first' {
-        Mock Install-WslPlatform { return $true }
+        $script:PlatformReady = $false
+        $script:PlatformNeedsReboot = $true
         Mock Test-DistroInstalled { return $true }
         Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
         Should -Invoke Test-DistroInstalled -Times 0 -Exactly
-        @($script:Calls) | Should -Be @('Register-ResumeTask')
+        @($script:Calls) | Should -Be @('Install-WslPlatform', 'Register-ResumeTask')
     }
 }

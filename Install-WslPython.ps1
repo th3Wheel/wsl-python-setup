@@ -2281,10 +2281,15 @@ function Invoke-Setup {
     )
     $total = 9
     Write-Step "[1/$total] WSL platform"
-    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume
-    # An existing distro is checked before anything else changes; a new one right after step 4 installs it.
+    # An existing distro is checked before anything changes: before wsl --update (which can close open
+    # WSL windows) when WSL is ready, else right after WSL is installed. A new one right after step 4 installs it.
     $ansibleChecked = $false
-    if (-not $platformNeedsReboot -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+    if ((Test-WslPlatformReady) -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+        Assert-DistroAnsibleCore -Settings $Settings
+        $ansibleChecked = $true
+    }
+    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume
+    if (-not $platformNeedsReboot -and -not $ansibleChecked -and (Test-DistroInstalled -Name $Settings.DistroName)) {
         Assert-DistroAnsibleCore -Settings $Settings
         $ansibleChecked = $true
     }
