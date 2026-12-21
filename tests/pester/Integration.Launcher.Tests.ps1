@@ -117,7 +117,7 @@ Describe 'Install-WslPython.cmd passes arguments through (-DryRun)' -Tag 'Window
 
         $lines = @(Get-Content -LiteralPath $script:Launcher | Where-Object -FilterScript { $_ -match 'Start-Process' })
         $lines.Count | Should -Be 1 -Because 'the launcher elevates with one Start-Process line'
-        $match = [regex]::Match($lines[0], '^powershell\.exe -NoProfile -Command "(?<command>[^"]+)"$')
+        $match = [regex]::Match($lines[0], '^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -Command "(?<command>[^"]+)"$')
         $match.Success | Should -BeTrue -Because "the elevation line must keep its shape: $($lines[0])"
         $command = $match.Groups['command'].Value
         $command | Should -BeLike "*-ArgumentList ('/d /v:off /s /c ' + *"

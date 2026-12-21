@@ -20,7 +20,9 @@ if defined WSLPY_TRIED set "WSLPY_ARGS=!WSLPY_ARGS:*--wslpy-elevated=!"
 
 :checkadmin
 rem fltmc works only with administrator rights (net session also fails when the Server service is off).
-fltmc >nul 2>&1
+rem System tools are called by full path: cmd looks in the current folder first, and on a double-click
+rem that is this file's folder (Downloads, say), where a planted fltmc or powershell would run instead.
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto run
 if defined WSLPY_TRIED (
     echo ERROR: Still no administrator rights after the elevation prompt. Right-click Install-WslPython.cmd and choose Run as administrator.
@@ -30,7 +32,7 @@ if defined WSLPY_TRIED (
 goto elevate
 
 :run
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "!WSLPY_DIR!Install-WslPython.ps1" !WSLPY_ARGS!
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "!WSLPY_DIR!Install-WslPython.ps1" !WSLPY_ARGS!
 set "WSLPY_RC=%errorlevel%"
 echo.
 pause
@@ -52,7 +54,7 @@ rem /d skips AutoRun commands and /v:off keeps delayed expansion off even if the
 rem so a ! in the arguments survives. cmd /c still expands environment variable names between percent
 rem signs on that command line: a folder path with one is refused above, and arguments that need one
 rem are documented in the README ("Arguments with special characters").
-powershell.exe -NoProfile -Command "$q = [char]34; Start-Process -FilePath ($env:SystemRoot + '\System32\cmd.exe') -ArgumentList ('/d /v:off /s /c ' + $q + $q + $env:WSLPY_SELF + $q + ' --wslpy-elevated ' + $env:WSLPY_ARGS + $q) -Verb RunAs"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$q = [char]34; Start-Process -FilePath ($env:SystemRoot + '\System32\cmd.exe') -ArgumentList ('/d /v:off /s /c ' + $q + $q + $env:WSLPY_SELF + $q + ' --wslpy-elevated ' + $env:WSLPY_ARGS + $q) -Verb RunAs"
 if errorlevel 1 (
     echo ERROR: Could not get administrator rights. Right-click Install-WslPython.cmd and choose Run as administrator.
     pause
