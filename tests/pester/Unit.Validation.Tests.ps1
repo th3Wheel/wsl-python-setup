@@ -683,16 +683,23 @@ Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -T
         Mock Test-WslRootLocked { return $true }
         $script:Made = New-Object -TypeName 'System.Collections.Generic.List[string]'
         $script:Existing = @()
+        $script:Linked = @()
+        $script:Open = @()
         Mock New-LockedDirectory { $script:Made.Add($Path) }
         Mock Get-PathAttribute {
+            if ($script:Linked -contains $Path) { return [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint }
             if ($script:Existing -contains $Path -or $script:Made -contains $Path) { return [IO.FileAttributes]::Directory }
             return $null
         }
+        Mock Get-CurrentUserSid { return 'S-1-5-21-1000-2000-3000-1001' }
+        Mock Test-FolderLocked { return $script:Open -notcontains $Path }
     }
 
     BeforeEach {
         $script:Made.Clear()
         $script:Existing = @()
+        $script:Linked = @()
+        $script:Open = @()
     }
 
     It 'stops before it reads or changes anything when a folder on the way is refused' {
@@ -731,6 +738,33 @@ Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -T
         Should -Invoke Add-CreatedFolderRecord -Times 2 -Exactly
         Should -Invoke Add-CreatedFolderRecord -Times 1 -Exactly -ParameterFilter { $Path -eq 'Z:\a\b' }
         Should -Invoke Add-CreatedFolderRecord -Times 1 -Exactly -ParameterFilter { $Path -eq 'Z:\a\b\WSL' }
+    }
+
+    It 'checks a folder on the way that exists by then with the same accounts as the ancestor check' {
+        Mock Assert-WslRootAncestor {}
+        $script:Existing = @('Z:\a')
+        Protect-WslRoot -Path 'Z:\a\b\WSL'
+        $expected = @('S-1-3-0', 'S-1-5-18', 'S-1-5-32-544', $script:TrustedInstallerSid, 'S-1-5-21-1000-2000-3000-1001') | Sort-Object
+        Should -Invoke Test-FolderLocked -Times 1 -Exactly -ParameterFilter {
+            $Path -eq 'Z:\a' -and $null -eq (Compare-Object -ReferenceObject $expected -DifferenceObject @($AllowedSid | Sort-Object))
+        }
+    }
+
+    It 'stops, naming it, when a missing folder on the way was made by another account in the meantime' {
+        # The ancestor check saw neither folder; Z:\a\b appears, open to others, before the setup gets to it.
+        Mock Assert-WslRootAncestor {}
+        $script:Existing = @('Z:\a\b')
+        $script:Open = @('Z:\a\b')
+        { Protect-WslRoot -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage 'Z:\a\b, on the way to WslRoot *, can now be changed by accounts other than you*created-folders.txt*'
+        @($script:Made) | Should -Be @('Z:\a')
+    }
+
+    It 'stops when a folder on the way is now a link, without reading its permissions' {
+        Mock Assert-WslRootAncestor {}
+        $script:Linked = @('Z:\a')
+        { Protect-WslRoot -Path 'Z:\a\b\WSL' } | Should -Throw -ExpectedMessage 'Z:\a, on the way to WslRoot *, is now a link*'
+        $script:Made.Count | Should -Be 0
+        Should -Invoke Test-FolderLocked -Times 0 -Exactly
     }
 
     It 'stops when a folder it created on the way is not locked' {

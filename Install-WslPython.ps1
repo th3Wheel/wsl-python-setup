@@ -839,6 +839,17 @@ function Get-AncestorPath {
     return [string[]]$list.ToArray()
 }
 
+function Get-WslRootAncestorSid {
+    <#
+    .SYNOPSIS
+        Returns the accounts that may own or change a folder on the way to WslRoot: SYSTEM, Administrators, TrustedInstaller, CREATOR OWNER and you.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return [string[]](@($script:TrustedSids) + $script:TrustedInstallerSid + $script:CreatorOwnerSid + (Get-CurrentUserSid))
+}
+
 function Assert-WslRootAncestor {
     <#
     .SYNOPSIS
@@ -868,7 +879,7 @@ function Assert-WslRootAncestor {
         $existing.Add($folder)
     }
     if ($existing.Count -eq 0) { return }
-    $allowed = @($script:TrustedSids) + $script:TrustedInstallerSid + $script:CreatorOwnerSid + (Get-CurrentUserSid)
+    $allowed = Get-WslRootAncestorSid
     foreach ($folder in $existing) {
         if (-not (Test-FolderLocked -Path $folder -AllowedSid $allowed)) {
             $userSid = Get-CurrentUserSid
@@ -879,6 +890,36 @@ function Assert-WslRootAncestor {
                 "(to undo that later: icacls `"$folder`" /inheritance:e, then icacls `"$folder`" /reset). If it is still refused after that, another account owns it or has its own entry on it: use $drive\WSL.")
         }
     }
+}
+
+function Assert-WslRootAncestorFolder {
+    <#
+    .SYNOPSIS
+        Throws when a folder on the way to WslRoot, found while the missing ones are created, is a link, a file or open to other accounts.
+    .DESCRIPTION
+        Assert-WslRootAncestor skips the folders that don't exist yet. Another account could create
+        one of them before Protect-WslRoot gets to it, so every folder on the way that exists at
+        that point gets the same checks again instead of being trusted.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Folder,
+        [Parameter(Mandatory)] [System.IO.FileAttributes] $Attributes
+    )
+    $problem = ''
+    if (($Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $problem = 'is now a link (junction or symbolic link)'
+    }
+    elseif (($Attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        $problem = 'is now a file'
+    }
+    elseif (-not (Test-FolderLocked -Path $Folder -AllowedSid (Get-WslRootAncestorSid))) {
+        $problem = 'can now be changed by accounts other than you, SYSTEM and Administrators, or another account owns it'
+    }
+    if ($problem -eq '') { return }
+    throw ("$Folder, on the way to WslRoot $Path, $problem. It was made or changed while the setup was creating the missing folders on the way, so the setup stops instead of using it. " +
+        "Find out who made it, then run Install-WslPython.cmd again. Folders the setup created before it are listed in $script:CreatedFoldersPath (the README section Clean up says how to undo them).")
 }
 
 function Test-InheritedAclCurrent {
@@ -963,7 +1004,12 @@ function Protect-WslRoot {
         $ancestors = @(Get-AncestorPath -Path $full)
         for ($i = $ancestors.Count - 1; $i -ge 0; $i--) {
             $folder = $ancestors[$i]
-            if ($null -ne (Get-PathAttribute -Path $folder)) { continue }
+            $existing = Get-PathAttribute -Path $folder
+            if ($null -ne $existing) {
+                # It may not have been there at the check above: checked again, never trusted as it is.
+                Assert-WslRootAncestorFolder -Path $full -Folder $folder -Attributes $existing
+                continue
+            }
             New-LockedDirectory -Path $folder -Acl (Get-WslRootAcl)
             $created = Get-PathAttribute -Path $folder
             if ($null -eq $created -or ($created -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not (Test-WslRootLocked -Path $folder)) {
