@@ -19,8 +19,9 @@ Describe 'Protect-WslRoot (Option B folder)' -Tag 'WindowsIntegration' -Skip:$sc
         # Notes of created folders go to the scratch folder, never to a real work folder in Program Files.
         $script:CreatedFoldersPath = Join-Path -Path $script:Root -ChildPath 'created-folders.txt'
         $script:Allowed = @('S-1-5-18', 'S-1-5-32-544', $script:UserSid) | Sort-Object
-        # The runner's own folders above RUNNER_TEMP may be open to other accounts; the next Describe checks that part.
+        # The runner's own folders above RUNNER_TEMP may be open to other accounts; the Describes below check that part.
         Mock Assert-WslRootAncestor {}
+        Mock Assert-WslRootAncestorFolder {}
 
         function Get-TreeSddl {
             [CmdletBinding()]
