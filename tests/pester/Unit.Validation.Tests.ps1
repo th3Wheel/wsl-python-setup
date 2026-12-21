@@ -309,10 +309,24 @@ Describe 'Remove-ResumeTaskOnEarlyExit' -Tag 'Unit' {
         Should -Invoke Unregister-ResumeTask -Times 0 -Exactly
     }
 
-    It 'says nothing was removed when there is no task' {
+    It 'says nothing was removed, and warns with the command to remove it by hand, when it finds no task' {
         Mock Test-ResumeTaskRegistered { return $false }
+        Mock Write-StatusLine {}
         Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $false | Should -BeExactly ''
         Should -Invoke Unregister-ResumeTask -Times 0 -Exactly
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter {
+            $Level -eq 'WARN' -and $Message -like "Found no scheduled task 'WslPythonSetup-Resume' to remove, but a window without administrator rights may not see it.*Unregister-ScheduledTask -TaskName WslPythonSetup-Resume -Confirm:`$false"
+        }
+    }
+
+    It 'prints no hint when it removed the task, in a dry run, or without -Resume' {
+        Mock Write-StatusLine {}
+        Mock Test-ResumeTaskRegistered { return $true }
+        $null = Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $false
+        $null = Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $true
+        Mock Test-ResumeTaskRegistered { return $false }
+        $null = Remove-ResumeTaskOnEarlyExit -Resume $false -DryRun $false
+        Should -Invoke Write-StatusLine -Times 0 -Exactly -ParameterFilter { $Message -like '*Unregister-ScheduledTask*' }
     }
 
     It 'warns, with the command to remove it by hand, when the removal fails' {

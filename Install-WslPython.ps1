@@ -1385,8 +1385,9 @@ function Remove-ResumeTaskOnEarlyExit {
     .DESCRIPTION
         The main part of a resumed run removes the task first thing, but the elevation and account
         checks come before it. Returns a sentence saying that the task was removed, or '' when
-        nothing was removed: no -Resume, a dry run (which changes nothing), no such task, or the
-        removal failed (a WARN line then says how to remove it by hand).
+        nothing was removed: no -Resume, a dry run (which changes nothing), no task found, or the
+        removal failed. In a resumed run, the last two print a WARN line that says how to remove it
+        by hand: a window without administrator rights may not see the task at all.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([string])]
@@ -1396,12 +1397,17 @@ function Remove-ResumeTaskOnEarlyExit {
     )
     if (-not $Resume -or $DryRun) { return '' }
     if (-not $PSCmdlet.ShouldProcess($script:TaskName, 'Remove the resume task')) { return '' }
+    $byHand = "Remove it from an elevated PowerShell: Unregister-ScheduledTask -TaskName {0} -Confirm:`$false" -f $script:TaskName
     try {
-        if (-not (Test-ResumeTaskRegistered)) { return '' }
+        if (-not (Test-ResumeTaskRegistered)) {
+            # Get-ScheduledTask can't tell a missing task from one this window may not read (no administrator rights).
+            Write-StatusLine -Level WARN -Message (("Found no scheduled task '{0}' to remove, but a window without administrator rights may not see it. If it exists, this run starts again at your next sign-in. " -f $script:TaskName) + $byHand)
+            return ''
+        }
         Unregister-ResumeTask
     }
     catch {
-        Write-StatusLine -Level WARN -Message ("Could not remove the scheduled task '{0}' ({1}), so this run starts again at your next sign-in. Remove it from an elevated PowerShell: Unregister-ScheduledTask -TaskName {0} -Confirm:`$false" -f $script:TaskName, $_.Exception.Message)
+        Write-StatusLine -Level WARN -Message (("Could not remove the scheduled task '{0}' ({1}), so this run starts again at your next sign-in. " -f $script:TaskName, $_.Exception.Message) + $byHand)
         return ''
     }
     return "The resume task was removed, so this run doesn't start again at your next sign-in. To retry, run Install-WslPython.cmd -Resume."
