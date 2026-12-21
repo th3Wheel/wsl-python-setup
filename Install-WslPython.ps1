@@ -1749,11 +1749,18 @@ function Assert-DistroAnsibleCore {
         throw ('{0} is {1}, whose apt offers ansible-core {2}.{3}, but the playbook needs {4} or later, so the setup stops here, before it installs packages or creates your Linux user. {5}' -f
             $distro, $name, $version.Major, $version.Minor, $required, $fix)
     }
+    if ([string]$os['ID'] -ne 'debian') {
+        # Only Debian's release says which ansible-core it ships; any other distro could carry an older one
+        # (Ubuntu 22.04 has 2.12) and would fail in the playbook, after packages and the Linux user changed.
+        throw ('{0} is {1}, and its apt names no ansible-core version (no package lists yet, or no such package), so the setup can''t tell whether it offers {2} or later and stops here, before it installs packages or creates your Linux user. ' +
+            'If {0} does offer it, run sudo apt update in {0}, then run Install-WslPython.cmd again. Otherwise: {3}') -f $distro, $name, $required, $fix
+    }
     $debianMajor = 0
-    if ([string]$os['ID'] -eq 'debian' -and [int]::TryParse([string]$os['VERSION_ID'], [ref]$debianMajor) -and $debianMajor -lt 13) {
+    if ([int]::TryParse([string]$os['VERSION_ID'], [ref]$debianMajor) -and $debianMajor -lt 13) {
         throw ('{0} is {1}, whose ansible-core is older than the {2} the playbook needs, so the setup stops here, before it installs packages or creates your Linux user. {3}' -f
             $distro, $name, $required, $fix)
     }
+    # Debian 13 or later, or testing/sid (no VERSION_ID): all ship ansible-core 2.16 or later.
     Write-StatusLine -Level INFO -Message ("Could not tell which ansible-core apt will install in {0} ({1}); the playbook checks that it is {2} or later." -f $distro, $name, $required)
 }
 

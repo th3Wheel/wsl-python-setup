@@ -54,6 +54,7 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
         $script:Bookworm = @('PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"', 'VERSION_ID="12"', 'ID=debian')
         $script:Trixie = @('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"', 'VERSION_ID="13"', 'ID=debian')
         $script:Jammy = @('PRETTY_NAME="Ubuntu 22.04.5 LTS"', 'VERSION_ID="22.04"', 'ID=ubuntu', 'ID_LIKE=debian')
+        $script:Sid = @('PRETTY_NAME="Debian GNU/Linux forky/sid"', 'ID=debian')
 
         function Use-DistroAnswer {
             [CmdletBinding()]
@@ -85,6 +86,23 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
         Use-DistroAnswer -OsRelease $script:Jammy -Candidate '2.12.0-1ubuntu0.1'
         { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) } |
             Should -Throw -ExpectedMessage '*ansible-core 2.12*Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian*'
+    }
+
+    It 'stops another distro whose apt names no ansible-core version, before any change' {
+        Use-DistroAnswer -OsRelease $script:Jammy -Candidate ''
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) } |
+            Should -Throw -ExpectedMessage "Ubuntu-22.04 is Ubuntu 22.04.5 LTS, and its apt names no ansible-core version*can't tell whether it offers 2.16 or later*run sudo apt update in Ubuntu-22.04*Use Debian 13 (trixie) instead*"
+    }
+
+    It 'stops a distro whose /etc/os-release can''t be read and whose apt names no version' {
+        Use-DistroAnswer -OsRelease @() -Candidate ''
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Other' }) } |
+            Should -Throw -ExpectedMessage "Other is Other, and its apt names no ansible-core version*"
+    }
+
+    It 'lets Debian testing or sid (no VERSION_ID) through when apt has no package lists yet' {
+        Use-DistroAnswer -OsRelease $script:Sid -Candidate ''
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } | Should -Not -Throw
     }
 
     It 'lets Debian 13 through' {
