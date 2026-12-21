@@ -155,6 +155,31 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
     }
 }
 
+Describe 'Install-WslPlatform' -Tag 'Unit' {
+    BeforeEach {
+        Mock Test-WslPlatformReady { return $true }
+        Mock Invoke-Native { return [pscustomobject]@{ ExitCode = 0; Output = @() } }
+    }
+
+    It 'uses the readiness it is given, without checking again' {
+        Install-WslPlatform -IsResume $false -PlatformReady $true | Should -BeFalse
+        Should -Invoke Test-WslPlatformReady -Times 0 -Exactly
+        Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--update' }
+        Should -Invoke Invoke-Native -Times 0 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--install' }
+    }
+
+    It 'checks once itself when no readiness is given' {
+        Install-WslPlatform -IsResume $false | Should -BeFalse
+        Should -Invoke Test-WslPlatformReady -Times 1 -Exactly
+    }
+
+    It 'installs WSL when it is given that WSL is not ready' {
+        Install-WslPlatform -IsResume $false -PlatformReady $false | Should -BeFalse
+        Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--install' }
+        Should -Invoke Test-WslPlatformReady -Times 1 -Exactly
+    }
+}
+
 Describe 'Install-Distro' -Tag 'Unit' {
     BeforeEach {
         $script:Registered = $false
@@ -208,6 +233,13 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         $script:Calls[1] | Should -BeExactly 'Install-WslPlatform'
         @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
         $script:Calls.IndexOf('Initialize-DevDrive') | Should -BeGreaterThan 1
+    }
+
+    It 'checks the WSL platform once and passes the result to the platform step' {
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        Should -Invoke Test-WslPlatformReady -Times 1 -Exactly
+        Should -Invoke Install-WslPlatform -Times 1 -Exactly -ParameterFilter { $PlatformReady -eq $true }
     }
 
     It 'checks an existing distro right after the WSL platform step when WSL was not ready before it' {

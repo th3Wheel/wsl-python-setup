@@ -1483,12 +1483,17 @@ function Install-WslPlatform {
         Step 1: installs WSL 2 if needed. Returns $true when a reboot is needed first.
     .DESCRIPTION
         On a resumed run (after the reboot) a reboot that is still needed is an error,
-        so the setup never loops through reboots.
+        so the setup never loops through reboots. -PlatformReady passes on what the caller's
+        own Test-WslPlatformReady found, so wsl --version (and its WARN line) runs once.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)] [bool] $IsResume)
-    if (-not (Test-WslPlatformReady)) {
+    param(
+        [Parameter(Mandatory)] [bool] $IsResume,
+        [bool] $PlatformReady
+    )
+    if (-not $PSBoundParameters.ContainsKey('PlatformReady')) { $PlatformReady = Test-WslPlatformReady }
+    if (-not $PlatformReady) {
         Write-StatusLine -Level INFO -Message 'WSL 2 is not ready yet. Installing it (no distribution yet).'
         $install = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--install', '--no-distribution') -AllowFailure
         # 3010 = success, reboot required.
@@ -2355,10 +2360,11 @@ function Invoke-Setup {
     # WSL windows) when WSL is ready, else right after WSL is installed. A new one right after step 4 installs it.
     # A distro that doesn't start before wsl --update is checked again after it, which may have fixed the start.
     $ansibleChecked = $false
-    if ((Test-WslPlatformReady) -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+    $platformReady = [bool](Test-WslPlatformReady)
+    if ($platformReady -and (Test-DistroInstalled -Name $Settings.DistroName)) {
         $ansibleChecked = [bool](Assert-DistroAnsibleCore -Settings $Settings -DeferStartFailure)
     }
-    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume
+    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume -PlatformReady $platformReady
     if (-not $platformNeedsReboot -and -not $ansibleChecked -and (Test-DistroInstalled -Name $Settings.DistroName)) {
         $null = Assert-DistroAnsibleCore -Settings $Settings
         $ansibleChecked = $true
