@@ -115,17 +115,18 @@ Everything lives in `%ProgramFiles%\WslPythonSetup` (usually `C:\Program Files\W
 
 ## Clean up
 
-When you're done, from an elevated PowerShell:
+When you're done, first look at what is there, from an elevated PowerShell (Option B: also read `created-folders.txt`, see below, before you delete the work folder):
 
 ```powershell
-Remove-Item -Recurse -Force "$env:ProgramFiles\WslPythonSetup"   # logs, saved choices, script copy (Option B: read created-folders.txt first, see below)
+Get-ChildItem "$env:ProgramFiles\WslPythonSetup"                  # logs, saved choices, script copy, and any folder moved aside inside it
 Get-Item "$env:ProgramFiles\WslPythonSetup.untrusted-*"           # folders moved aside (see WARN lines), if any
 Get-ChildItem "$env:USERPROFILE\.wslconfig.bak-*"                # old .wslconfig backups; delete the ones you don't need
 ```
 
-Delete each folder moved aside from an elevated cmd, not with `Remove-Item -Recurse` (Windows PowerShell 5.1 can follow a junction left inside it and delete what it points to):
+Delete the work folder and each folder moved aside from an elevated cmd, not with `Remove-Item -Recurse`. A folder moved aside, such as `payload.untrusted-<timestamp>` inside the work folder, can hold a junction, and Windows PowerShell 5.1 can follow it and delete what it points to; `rmdir /s` removes the junction itself and never what it points to:
 
 ```bat
+rmdir /s /q "%ProgramFiles%\WslPythonSetup"
 rmdir /s /q "<path>"
 ```
 
