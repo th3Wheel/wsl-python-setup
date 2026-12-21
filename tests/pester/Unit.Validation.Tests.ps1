@@ -284,6 +284,66 @@ Describe 'Parameter validation matches the runtime checks' -Tag 'Unit' {
     }
 }
 
+Describe 'Remove-ResumeTaskOnEarlyExit' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-Host {}
+        Mock Unregister-ResumeTask {}
+    }
+
+    It 'removes the task in a resumed run, and says so' {
+        Mock Test-ResumeTaskRegistered { return $true }
+        Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $false | Should -BeLike 'The resume task was removed*Install-WslPython.cmd -Resume.'
+        Should -Invoke Unregister-ResumeTask -Times 1 -Exactly
+    }
+
+    It 'changes nothing in a dry run, -Resume or not' {
+        Mock Test-ResumeTaskRegistered { return $true }
+        Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $true | Should -BeExactly ''
+        Should -Invoke Test-ResumeTaskRegistered -Times 0 -Exactly
+        Should -Invoke Unregister-ResumeTask -Times 0 -Exactly
+    }
+
+    It 'leaves the task alone in a run started without -Resume' {
+        Mock Test-ResumeTaskRegistered { return $true }
+        Remove-ResumeTaskOnEarlyExit -Resume $false -DryRun $false | Should -BeExactly ''
+        Should -Invoke Unregister-ResumeTask -Times 0 -Exactly
+    }
+
+    It 'says nothing was removed when there is no task' {
+        Mock Test-ResumeTaskRegistered { return $false }
+        Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $false | Should -BeExactly ''
+        Should -Invoke Unregister-ResumeTask -Times 0 -Exactly
+    }
+
+    It 'warns, with the command to remove it by hand, when the removal fails' {
+        Mock Test-ResumeTaskRegistered { return $true }
+        Mock Unregister-ResumeTask { throw 'Access is denied' }
+        Mock Write-StatusLine {}
+        Remove-ResumeTaskOnEarlyExit -Resume $true -DryRun $false | Should -BeExactly ''
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter {
+            $Level -eq 'WARN' -and $Message -like "Could not remove the scheduled task 'WslPythonSetup-Resume' (Access is denied)*Unregister-ScheduledTask -TaskName WslPythonSetup-Resume -Confirm:`$false"
+        }
+    }
+
+    It 'is called on the non-administrator exit and on the account check''s exit, which says what changed' {
+        $text = (Get-Content -LiteralPath (Get-SetupScriptPath) -Raw) -replace "`r`n", "`n"
+        $call = 'Remove-ResumeTaskOnEarlyExit -Resume $Resume.IsPresent -DryRun $DryRun.IsPresent'
+        $admin = $text.IndexOf('if (-not (Test-Administrator)) {')
+        $session = $text.IndexOf("try {`n    Assert-SessionUser`n}")
+        $given = $text.IndexOf('$given = @{')
+        $first = $text.IndexOf($call)
+        $second = $text.IndexOf($call, $first + 1)
+        $admin | Should -BeGreaterThan -1
+        $first | Should -BeGreaterThan $admin
+        $first | Should -BeLessThan $session
+        $second | Should -BeGreaterThan $session
+        $second | Should -BeLessThan $given
+        $text.IndexOf($call, $second + 1) | Should -Be -1
+        $text.Contains("if (`$taskNote -eq '') { `$message += ' Nothing was changed.' }") | Should -BeTrue
+        $text.Contains("else { `$message += ' Nothing else was changed. ' + `$taskNote }") | Should -BeTrue
+    }
+}
+
 Describe 'Wait-ResumeWindow' -Tag 'Unit' {
     BeforeAll {
         Mock Write-Host {}
@@ -318,7 +378,7 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
     BeforeAll {
         $script:Me = 'S-1-5-21-1000000000-2000000000-3000000000-1001'
         $script:Other = 'S-1-5-21-1000000000-2000000000-3000000000-1002'
-        $script:Unverified = '*can''t rule out that the administrator prompt was approved with another account*Nothing was changed.'
+        $script:Unverified = '*can''t rule out that the administrator prompt was approved with another account*then run Install-WslPython.cmd again.'
         Mock Get-CurrentUserSid { return $script:Me }
         Mock ConvertTo-AccountName { return "TESTPC\$($Sid.Substring($Sid.Length - 4))" }
     }
@@ -334,7 +394,7 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
         It 'refuses, naming both accounts, when the prompt was approved with another account' {
             Mock Get-SessionSignedInSid { return $script:Other }
             Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Me) } }
-            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*then run Install-WslPython.cmd again.'
             Should -Invoke Get-SessionShellOwner -Times 0 -Exactly
         }
     }
@@ -361,7 +421,7 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
 
         It 'refuses, naming both accounts, when the desktop belongs to another account' {
             Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 1; OwnerCount = 1; Sids = [string[]]@($script:Other) } }
-            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*Nothing was changed.'
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage '*runs as TESTPC\1001, but TESTPC\1002 is signed in*another account*then run Install-WslPython.cmd again.'
         }
 
         It 'refuses when it finds desktop shells but can read none of their owners' {

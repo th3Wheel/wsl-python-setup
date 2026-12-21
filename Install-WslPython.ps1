@@ -1367,6 +1367,46 @@ function Unregister-ResumeTask {
     }
 }
 
+function Test-ResumeTaskRegistered {
+    <#
+    .SYNOPSIS
+        True when the resume task exists.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
+    return ($null -ne (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
+}
+
+function Remove-ResumeTaskOnEarlyExit {
+    <#
+    .SYNOPSIS
+        Removes the resume task when a resumed run stops before its main part, so the same failing run doesn't start at every sign-in.
+    .DESCRIPTION
+        The main part of a resumed run removes the task first thing, but the elevation and account
+        checks come before it. Returns a sentence saying that the task was removed, or '' when
+        nothing was removed: no -Resume, a dry run (which changes nothing), no such task, or the
+        removal failed (a WARN line then says how to remove it by hand).
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [bool] $Resume,
+        [Parameter(Mandatory)] [bool] $DryRun
+    )
+    if (-not $Resume -or $DryRun) { return '' }
+    if (-not $PSCmdlet.ShouldProcess($script:TaskName, 'Remove the resume task')) { return '' }
+    try {
+        if (-not (Test-ResumeTaskRegistered)) { return '' }
+        Unregister-ResumeTask
+    }
+    catch {
+        Write-StatusLine -Level WARN -Message ("Could not remove the scheduled task '{0}' ({1}), so this run starts again at your next sign-in. Remove it from an elevated PowerShell: Unregister-ScheduledTask -TaskName {0} -Confirm:`$false" -f $script:TaskName, $_.Exception.Message)
+        return ''
+    }
+    return "The resume task was removed, so this run doesn't start again at your next sign-in. To retry, run Install-WslPython.cmd -Resume."
+}
+
 #endregion
 
 #region Steps
@@ -2196,7 +2236,8 @@ function Assert-SessionUser {
     #>
     [CmdletBinding()]
     param()
-    $nextStep = 'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again. Nothing was changed.'
+    # The caller adds whether anything was changed (a resumed run removes its task here too).
+    $nextStep = 'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again.'
     $unverified = "so the setup can't rule out that the administrator prompt was approved with another account. "
     $current = Get-CurrentUserSid
     $signedIn = ''
@@ -2358,6 +2399,9 @@ if ($script:ImportOnly) {
 
 if (-not (Test-Administrator)) {
     Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
+    # A resumed run that stops here never reaches the removal below, so the task would start it at every sign-in.
+    $taskNote = Remove-ResumeTaskOnEarlyExit -Resume $Resume.IsPresent -DryRun $DryRun.IsPresent
+    if ($taskNote -ne '') { Write-StatusLine -Level INFO -Message $taskNote }
     Wait-ResumeWindow -FromTask $FromTask.IsPresent
     exit 1
 }
@@ -2367,7 +2411,11 @@ try {
     Assert-SessionUser
 }
 catch {
-    Write-StatusLine -Level ERROR -Message $_.Exception.Message
+    $message = $_.Exception.Message
+    $taskNote = Remove-ResumeTaskOnEarlyExit -Resume $Resume.IsPresent -DryRun $DryRun.IsPresent
+    if ($taskNote -eq '') { $message += ' Nothing was changed.' }
+    else { $message += ' Nothing else was changed. ' + $taskNote }
+    Write-StatusLine -Level ERROR -Message $message
     Wait-ResumeWindow -FromTask $FromTask.IsPresent
     exit 1
 }
