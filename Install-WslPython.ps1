@@ -1665,10 +1665,13 @@ function Install-Distro {
     <#
     .SYNOPSIS
         Step 5: installs the distribution (on the Dev Drive for Option B) and makes sure it runs on WSL 2.
+        Returns $true when this run installed it, $false when it was already there.
     #>
     [CmdletBinding()]
+    [OutputType([bool])]
     param([Parameter(Mandatory)] [pscustomobject] $Settings)
     $name = $Settings.DistroName
+    $installed = $false
     if (Test-DistroInstalled -Name $name) {
         Write-StatusLine -Level OK -Message "$name is already installed; keeping it."
         if ($Settings.Option -eq 'B') {
@@ -1692,6 +1695,7 @@ function Install-Distro {
                 'and create your Linux user when it asks. Then run Install-WslPython.cmd again (give the same Linux user name).')
         }
         Write-StatusLine -Level OK -Message "$name is installed."
+        $installed = $true
     }
 
     $verbose = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--list', '--verbose') -CaptureOutput
@@ -1708,6 +1712,7 @@ function Install-Distro {
         $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--set-version', $name, '2')
         Write-StatusLine -Level OK -Message "$name now runs on WSL 2."
     }
+    return $installed
 }
 
 function Get-OsReleaseValue {
@@ -1761,11 +1766,34 @@ function Assert-DistroAnsibleCore {
         user or the password prompt. It asks apt which ansible-core it would install; when
         apt has no package lists yet, it falls back to the Debian release in /etc/os-release.
         Only reads: nothing inside the distro is changed.
+
+        When the distro doesn't start (reading /etc/os-release fails), the check before the WSL
+        platform step (-DeferStartFailure) returns $false instead of stopping, so the check after
+        wsl --update, which may fix the start, decides; any other check stops with the exit code.
+        -InstalledByThisRun adds the command that undoes the install to a refusal of a distro other
+        than Debian. Returns $true when the distro was checked.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [pscustomobject] $Settings)
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Settings,
+        [switch] $DeferStartFailure,
+        [switch] $InstalledByThisRun
+    )
     $distro = $Settings.DistroName
+    $undo = ''
+    if ($InstalledByThisRun) {
+        $undo = ' The setup installed {0} in this run; to undo that, run wsl --unregister {0}, which deletes {0} and every file in it.' -f $distro
+    }
     $release = Invoke-DistroCommand -Distro $distro -User 'root' -Command @('cat', '/etc/os-release') -CaptureOutput -AllowFailure
+    if ($release.ExitCode -ne 0) {
+        if ($DeferStartFailure) {
+            Write-StatusLine -Level WARN -Message ('Could not start {0} (exit code {1}) to check its ansible-core; checking it again after the WSL update.' -f $distro, $release.ExitCode)
+            return $false
+        }
+        throw ('Could not start {0} (exit code {1}), so the setup can''t check which ansible-core it offers and stops here, before it installs packages or creates your Linux user. ' +
+            'Run wsl -d {0} yourself to see the error, fix it, then run Install-WslPython.cmd again.{2}') -f $distro, $release.ExitCode, $undo
+    }
     $os = Get-OsReleaseValue -Line @($release.Output)
     $name = [string]$os['PRETTY_NAME']
     if ($name -eq '') { $name = $distro }
@@ -1778,13 +1806,13 @@ function Assert-DistroAnsibleCore {
             'and let the setup install Debian 13. Then run Install-WslPython.cmd again.') -f $distro
     }
     else {
-        $fix = 'Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian, and the setup installs it.'
+        $fix = 'Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian, and the setup installs it.' + $undo
     }
     $required = '{0}.{1}' -f $script:MinAnsibleCore.Major, $script:MinAnsibleCore.Minor
     if ($null -ne $version) {
         if ($version -ge $script:MinAnsibleCore) {
             Write-StatusLine -Level OK -Message ('{0} ({1}) offers ansible-core {2}.{3}; the playbook needs {4} or later.' -f $distro, $name, $version.Major, $version.Minor, $required)
-            return
+            return $true
         }
         throw ('{0} is {1}, whose apt offers ansible-core {2}.{3}, but the playbook needs {4} or later, so the setup stops here, before it installs packages or creates your Linux user. {5}' -f
             $distro, $name, $version.Major, $version.Minor, $required, $fix)
@@ -1802,6 +1830,7 @@ function Assert-DistroAnsibleCore {
     }
     # Debian 13 or later, or testing/sid (no VERSION_ID): all ship ansible-core 2.16 or later.
     Write-StatusLine -Level INFO -Message ("Could not tell which ansible-core apt will install in {0} ({1}); the playbook checks that it is {2} or later." -f $distro, $name, $required)
+    return $true
 }
 
 function Install-BootstrapPackage {
@@ -2324,14 +2353,14 @@ function Invoke-Setup {
     Write-Step "[1/$total] WSL platform"
     # An existing distro is checked before anything changes: before wsl --update (which can close open
     # WSL windows) when WSL is ready, else right after WSL is installed. A new one right after step 4 installs it.
+    # A distro that doesn't start before wsl --update is checked again after it, which may have fixed the start.
     $ansibleChecked = $false
     if ((Test-WslPlatformReady) -and (Test-DistroInstalled -Name $Settings.DistroName)) {
-        Assert-DistroAnsibleCore -Settings $Settings
-        $ansibleChecked = $true
+        $ansibleChecked = [bool](Assert-DistroAnsibleCore -Settings $Settings -DeferStartFailure)
     }
     $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume
     if (-not $platformNeedsReboot -and -not $ansibleChecked -and (Test-DistroInstalled -Name $Settings.DistroName)) {
-        Assert-DistroAnsibleCore -Settings $Settings
+        $null = Assert-DistroAnsibleCore -Settings $Settings
         $ansibleChecked = $true
     }
     if ($platformNeedsReboot) {
@@ -2368,8 +2397,8 @@ function Invoke-Setup {
     Update-WslConfigFile -Settings $Settings
 
     Write-Step "[4/$total] $($Settings.DistroName)"
-    Install-Distro -Settings $Settings
-    if (-not $ansibleChecked) { Assert-DistroAnsibleCore -Settings $Settings }
+    $distroIsNew = [bool](Install-Distro -Settings $Settings)
+    if (-not $ansibleChecked) { $null = Assert-DistroAnsibleCore -Settings $Settings -InstalledByThisRun:$distroIsNew }
 
     Write-Step "[5/$total] Bootstrap packages (as root)"
     Install-BootstrapPackage -Settings $Settings

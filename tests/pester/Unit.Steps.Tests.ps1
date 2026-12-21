@@ -55,15 +55,17 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
         $script:Trixie = @('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"', 'VERSION_ID="13"', 'ID=debian')
         $script:Jammy = @('PRETTY_NAME="Ubuntu 22.04.5 LTS"', 'VERSION_ID="22.04"', 'ID=ubuntu', 'ID_LIKE=debian')
         $script:Sid = @('PRETTY_NAME="Debian GNU/Linux forky/sid"', 'ID=debian')
+        $script:Noble = @('PRETTY_NAME="Ubuntu 24.04.1 LTS"', 'VERSION_ID="24.04"', 'ID=ubuntu', 'ID_LIKE=debian')
 
         function Use-DistroAnswer {
             [CmdletBinding()]
-            param([string[]] $OsRelease, [AllowEmptyString()] [string] $Candidate)
+            param([string[]] $OsRelease, [AllowEmptyString()] [string] $Candidate, [int] $OsReleaseExitCode = 0)
             $script:OsRelease = $OsRelease
+            $script:OsReleaseExitCode = $OsReleaseExitCode
             $script:Policy = @()
             if ($Candidate -ne '') { $script:Policy = @('ansible-core:', '  Installed: (none)', "  Candidate: $Candidate") }
             Mock Invoke-DistroCommand -ParameterFilter { $Command[0] -eq 'cat' } {
-                return [pscustomobject]@{ ExitCode = 0; Output = $script:OsRelease }
+                return [pscustomobject]@{ ExitCode = $script:OsReleaseExitCode; Output = $script:OsRelease }
             }
             Mock Invoke-DistroCommand -ParameterFilter { $Command[0] -eq 'env' } {
                 return [pscustomobject]@{ ExitCode = 0; Output = $script:Policy }
@@ -94,10 +96,38 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
             Should -Throw -ExpectedMessage "Ubuntu-22.04 is Ubuntu 22.04.5 LTS, and its apt names no ansible-core version*can't tell whether it offers 2.16 or later*run sudo apt update in Ubuntu-22.04*Use Debian 13 (trixie) instead*"
     }
 
-    It 'stops a distro whose /etc/os-release can''t be read and whose apt names no version' {
+    It 'stops a distro whose /etc/os-release can''t be read, with the exit code, and doesn''t ask apt' {
+        Use-DistroAnswer -OsRelease @() -Candidate '' -OsReleaseExitCode -1
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Other' }) } |
+            Should -Throw -ExpectedMessage "Could not start Other (exit code -1), so the setup can't check which ansible-core it offers*Run wsl -d Other yourself to see the error*"
+        Should -Invoke Invoke-DistroCommand -Times 0 -Exactly -ParameterFilter { $Command[0] -eq 'env' }
+    }
+
+    It 'defers, with a WARN line and without stopping, a distro that doesn''t start in the check before the WSL platform step' {
+        Use-DistroAnswer -OsRelease @() -Candidate '' -OsReleaseExitCode 1
+        Assert-DistroAnsibleCore -Settings (Get-TestSetting) -DeferStartFailure | Should -BeFalse
+        Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*WARN*Could not start Debian (exit code 1)*checking it again after the WSL update*' }
+        Should -Invoke Invoke-DistroCommand -Times 0 -Exactly -ParameterFilter { $Command[0] -eq 'env' }
+    }
+
+    It 'still checks a distro that starts when the check may be deferred' {
+        Use-DistroAnswer -OsRelease $script:Bookworm -Candidate '2.14.18-0+deb12u1'
+        { Assert-DistroAnsibleCore -Settings (Get-TestSetting) -DeferStartFailure } | Should -Throw -ExpectedMessage '*Debian GNU/Linux 12 (bookworm)*'
+    }
+
+    It 'stops a distro whose /etc/os-release is empty and whose apt names no version' {
         Use-DistroAnswer -OsRelease @() -Candidate ''
         { Assert-DistroAnsibleCore -Settings (Get-TestSetting -Override @{ DistroName = 'Other' }) } |
             Should -Throw -ExpectedMessage "Other is Other, and its apt names no ansible-core version*"
+    }
+
+    It 'says that the setup installed a refused distro other than Debian, with the command that undoes it' {
+        Use-DistroAnswer -OsRelease $script:Noble -Candidate ''
+        $settings = Get-TestSetting -Override @{ DistroName = 'Ubuntu-24.04' }
+        { Assert-DistroAnsibleCore -Settings $settings -InstalledByThisRun } |
+            Should -Throw -ExpectedMessage '*apt names no ansible-core version*Use Debian 13 (trixie) instead*The setup installed Ubuntu-24.04 in this run; to undo that, run wsl --unregister Ubuntu-24.04, which deletes Ubuntu-24.04 and every file in it.'
+        $existing = { Assert-DistroAnsibleCore -Settings $settings } | Should -Throw -PassThru
+        $existing.Exception.Message | Should -Not -BeLike '*wsl --unregister*'
     }
 
     It 'lets Debian testing or sid (no VERSION_ID) through when apt has no package lists yet' {
@@ -115,13 +145,38 @@ Describe 'Assert-DistroAnsibleCore' -Tag 'Unit' {
         { Assert-DistroAnsibleCore -Settings (Get-TestSetting) } | Should -Not -Throw
     }
 
-    It 'asks apt in the C locale, as root, and only reads' {
+    It 'asks apt in the C locale, as root, only reads, and says it checked' {
         Use-DistroAnswer -OsRelease $script:Trixie -Candidate '2.19.4-1'
-        Assert-DistroAnsibleCore -Settings (Get-TestSetting)
+        Assert-DistroAnsibleCore -Settings (Get-TestSetting) | Should -BeTrue
         Should -Invoke Invoke-DistroCommand -Times 1 -Exactly -ParameterFilter {
             $User -eq 'root' -and ($Command -join ' ') -eq 'env LC_ALL=C apt-cache policy ansible-core'
         }
         Should -Invoke Invoke-DistroCommand -Times 2 -Exactly
+    }
+}
+
+Describe 'Install-Distro' -Tag 'Unit' {
+    BeforeEach {
+        $script:Registered = $false
+        Mock Test-DistroInstalled { return $script:Registered }
+        Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--install' } {
+            $script:Registered = $true
+            return [pscustomobject]@{ ExitCode = 0; Output = @() }
+        }
+        Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--list' } {
+            return [pscustomobject]@{ ExitCode = 0; Output = @('  NAME      STATE           VERSION', '* Debian    Stopped         2') }
+        }
+    }
+
+    It 'returns $true when it installs the distro' {
+        Install-Distro -Settings (Get-TestSetting) | Should -BeTrue
+        Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--install' }
+    }
+
+    It 'returns $false for a distro that was already installed' {
+        $script:Registered = $true
+        Install-Distro -Settings (Get-TestSetting) | Should -BeFalse
+        Should -Invoke Invoke-Native -Times 0 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--install' }
     }
 }
 
@@ -133,7 +188,7 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
             $body = [scriptblock]::Create("`$script:Calls.Add('$name')")
             Mock $name $body
         }
-        Mock Assert-DistroAnsibleCore { $script:Calls.Add('Assert-DistroAnsibleCore') }
+        Mock Assert-DistroAnsibleCore { $script:Calls.Add('Assert-DistroAnsibleCore'); return $true }
         Mock Test-DefaultUser { $script:Calls.Add('Test-DefaultUser'); return $true }
         Mock Install-WslPlatform { $script:Calls.Add('Install-WslPlatform'); return $script:PlatformNeedsReboot }
         Mock Test-WslPlatformReady { return $script:PlatformReady }
@@ -164,6 +219,16 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
     }
 
+    It 'checks an existing distro again after the WSL platform step when the first check could not start it' {
+        Mock Test-DistroInstalled { return $true }
+        Mock Assert-DistroAnsibleCore { $script:Calls.Add('Assert-DistroAnsibleCore'); return (-not $DeferStartFailure) }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        @($script:Calls)[0..2] | Should -Be @('Assert-DistroAnsibleCore', 'Install-WslPlatform', 'Assert-DistroAnsibleCore')
+        @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 2
+        Should -Invoke Assert-DistroAnsibleCore -Times 1 -Exactly -ParameterFilter { $DeferStartFailure }
+        Should -Invoke Assert-DistroAnsibleCore -Times 1 -Exactly -ParameterFilter { -not $DeferStartFailure -and -not $InstalledByThisRun }
+    }
+
     It 'runs no WSL update when the check stops an existing distro' {
         Mock Test-DistroInstalled { return $true }
         Mock Assert-DistroAnsibleCore { throw 'Debian 12 is too old' }
@@ -177,6 +242,13 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         @($script:Calls | Where-Object -FilterScript { $_ -eq 'Assert-DistroAnsibleCore' }).Count | Should -Be 1
         $script:Calls.IndexOf('Assert-DistroAnsibleCore') | Should -Be ($script:Calls.IndexOf('Install-Distro') + 1)
         $script:Calls.IndexOf('Install-BootstrapPackage') | Should -BeGreaterThan $script:Calls.IndexOf('Assert-DistroAnsibleCore')
+    }
+
+    It 'tells the check that this run installed the distro' {
+        Mock Test-DistroInstalled { return $false }
+        Mock Install-Distro { $script:Calls.Add('Install-Distro'); return $true }
+        Invoke-Setup -Settings (Get-TestSetting) -IsResume $false
+        Should -Invoke Assert-DistroAnsibleCore -Times 1 -Exactly -ParameterFilter { $InstalledByThisRun -and -not $DeferStartFailure }
     }
 
     It 'changes nothing after the check stops the setup' {
