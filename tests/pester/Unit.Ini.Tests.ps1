@@ -120,9 +120,10 @@ Describe 'Update-WslConfigFile' -Tag 'Unit' {
     Context 'shutting WSL down' {
         BeforeEach {
             $script:RunningOutput = @()
+            $script:ListExit = 0
             $script:ShutdownExit = 0
             Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--list' } {
-                return [pscustomobject]@{ ExitCode = 0; Output = $script:RunningOutput }
+                return [pscustomobject]@{ ExitCode = $script:ListExit; Output = $script:RunningOutput }
             }
             Mock Invoke-Native -ParameterFilter { $ArgumentList[0] -eq '--shutdown' } {
                 return [pscustomobject]@{ ExitCode = $script:ShutdownExit; Output = @() }
@@ -139,6 +140,13 @@ Describe 'Update-WslConfigFile' -Tag 'Unit' {
             $script:RunningOutput = @('Debian', '')
             Update-WslConfigFile -Settings (Get-TestSetting)
             Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*WARN*WSL is running; shutting it down*' }
+            Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--shutdown' }
+        }
+
+        It 'warns that open WSL windows may close, then shuts WSL down, when the running distros can''t be listed' {
+            $script:ListExit = 1
+            Update-WslConfigFile -Settings (Get-TestSetting)
+            Should -Invoke Write-Host -Times 1 -Exactly -ParameterFilter { [string]$Object -like '*WARN*Could not list the running WSL distros (exit code 1)*may close*' }
             Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '--shutdown' }
         }
 
