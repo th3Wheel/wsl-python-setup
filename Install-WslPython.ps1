@@ -2320,7 +2320,7 @@ function Assert-SessionUser {
         }
         if ($shells.Sids.Count -ne 1) {
             $owners = @($shells.Sids | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
-            throw ("Found desktop shells of more than one account in this session ($owners), so the setup can't tell which account is signed in, " + $unverified + $nextStep)
+            throw ("Found desktop shells of more than one account in this session ($owners) and can't tell which of them is signed in, " + $unverified + $nextStep)
         }
         $candidates = [string[]]$shells.Sids
     }

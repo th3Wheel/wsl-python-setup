@@ -430,7 +430,7 @@ Describe 'Assert-SessionUser (over-the-shoulder elevation)' -Tag 'Unit' {
 
         It 'refuses desktop shells of two accounts, even when one of them is the elevated account' {
             Mock Get-SessionShellOwner { return [pscustomobject]@{ ShellCount = 2; OwnerCount = 2; Sids = [string[]]@($script:Other, $script:Me) } }
-            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found desktop shells of more than one account in this session (TESTPC\1002, TESTPC\1001)$script:Unverified"
+            { Assert-SessionUser } | Should -Throw -ExpectedMessage "Found desktop shells of more than one account in this session (TESTPC\1002, TESTPC\1001) and can't tell which of them is signed in, $script:Unverified"
         }
 
         It 'refuses, naming both accounts, when the desktop belongs to another account' {
