@@ -24,12 +24,25 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# GitHub workflow-command escaping: data (the message) escapes %, CR and LF; property values
-# (file=...) also escape : and ,.
-function ConvertTo-AnnotationData([string] $Text) {
+function ConvertTo-AnnotationData {
+    <#
+    .SYNOPSIS
+        Escapes the data (message) of a GitHub workflow command: %, CR and LF.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
     return $Text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
 }
-function ConvertTo-AnnotationProperty([string] $Text) {
+
+function ConvertTo-AnnotationProperty {
+    <#
+    .SYNOPSIS
+        Escapes a property value (file=...) of a GitHub workflow command: the data escapes, plus : and ,.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
     return (ConvertTo-AnnotationData -Text $Text).Replace(':', '%3A').Replace(',', '%2C')
 }
 
