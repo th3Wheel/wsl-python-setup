@@ -1,0 +1,217 @@
+# Tests for Install-WslPython. See TESTING.md for what each job proves and what it can't.
+# GitHub's Windows runners have no WSL 2, so no job here installs WSL, reboots or resumes:
+# that part is only proven by docs/vm-test-checklist.md.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  psscriptanalyzer:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Save pinned PowerShell modules
+        shell: pwsh
+        run: ./.github/scripts/Save-TestModule.ps1 -Path "$env:RUNNER_TEMP\modules"
+
+      - name: Run PSScriptAnalyzer (fails on Error and Warning)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0
+          $results = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
+          $results | Format-Table -AutoSize -Wrap -Property Severity, RuleName, ScriptName, Line, Message | Out-String -Width 250
+          $blocking = @($results | Where-Object -FilterScript { $_.Severity -in 'Error', 'Warning', 'ParseError' })
+          foreach ($item in $blocking) {
+            $file = Resolve-Path -LiteralPath $item.ScriptPath -Relative
+            $message = ($item.Message -replace '\r?\n', ' ')
+            Write-Output "::error file=$file,line=$($item.Line)::$($item.RuleName): $message"
+          }
+          Write-Output ('{0} findings, {1} of them Error or Warning.' -f $results.Count, $blocking.Count)
+          if ($blocking.Count -gt 0) { exit 1 }
+
+  pester:
+    name: Pester (${{ matrix.label }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: powershell
+            label: Windows PowerShell 5.1
+            artifact: pester-windows-powershell
+          - shell: pwsh
+            label: PowerShell 7
+            artifact: pester-powershell-7
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs in this leg's shell, so every file is parsed by both Windows PowerShell 5.1 and PowerShell 7.
+      - name: Parse every .ps1 and .psd1 file
+        run: .\.github\scripts\Test-PowerShellSyntax.ps1
+
+      - name: Save pinned PowerShell modules
+        shell: pwsh
+        run: ./.github/scripts/Save-TestModule.ps1 -Path "$env:RUNNER_TEMP\modules"
+
+      - name: Show PowerShell version
+        run: $PSVersionTable | Format-Table -AutoSize | Out-String
+
+      - name: Unit tests
+        run: |
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          $null = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\results" -Force
+          .\tests\pester\Invoke-PesterSuite.ps1 -Tag Unit -OutputPath "$env:RUNNER_TEMP\results\unit.xml"
+
+      # Changes ACLs of throwaway folders under RUNNER_TEMP and registers a throwaway scheduled task.
+      # Safe here because the runner is discarded after the job. Never run this tag on your own PC.
+      - name: WindowsIntegration tests (CI runner only)
+        if: ${{ !cancelled() }}
+        run: |
+          $env:PSModulePath = "$env:RUNNER_TEMP\modules;$env:PSModulePath"
+          $null = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\results" -Force
+          .\tests\pester\Invoke-PesterSuite.ps1 -Tag WindowsIntegration -OutputPath "$env:RUNNER_TEMP\results\windows-integration.xml"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  playbook-debian:
+    name: Playbook on Debian trixie
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A throwaway container: the test installs packages and creates the user "tester".
+    # Multi-arch index digest of debian:trixie as published on 2026-11-24. Keep it equal to the
+    # default image in tests/ansible/run-in-container.sh (the first step below fails if they differ),
+    # and bump both on purpose, in their own commit.
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the script's default image is the same as this job's
+        shell: bash
+        run: |
+          set -euo pipefail
+          pattern='debian:trixie@sha256:[0-9a-f]{64}'
+          ci_image=$(grep -oE "$pattern" .github/workflows/ci.yml | sort -u || true)
+          script_image=$(grep -oE "$pattern" tests/ansible/run-in-container.sh | sort -u || true)
+          printf 'ci.yml:              %s\nrun-in-container.sh: %s\n' "${ci_image:-none}" "${script_image:-none}"
+          if [[ -z $ci_image || $ci_image == *$'\n'* || $ci_image != "$script_image" ]]; then
+            echo '::error::The debian:trixie digest in ci.yml and the default in tests/ansible/run-in-container.sh differ (or one is missing). Bump both together.'
+            exit 1
+          fi
+
+      - name: Run the playbook twice and check the result
+        shell: bash
+        run: bash tests/ansible/run-in-container.sh
+
+  ansible-lint:
+    name: ansible-lint (production profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pip checks the wheel against the sha256 hashes in .github/requirements/uv.txt (from PyPI).
+      # Only uv and uvx go on PATH, not the venv's python.
+      - name: Install pinned uv (hash-checked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary=:all: --no-deps -r .github/requirements/uv.txt
+          mkdir -p "$RUNNER_TEMP/uv-bin"
+          ln -s "$RUNNER_TEMP/uv-venv/bin/uv" "$RUNNER_TEMP/uv-venv/bin/uvx" "$RUNNER_TEMP/uv-bin/"
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv-bin/uv" --version
+
+      - name: Run ansible-lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          uvx --from 'ansible-lint==26.11.1' --with 'ansible-core==2.19.15' \
+            ansible-lint --offline --profile production ansible/
+
+  shell-and-workflow-lint:
+    name: shellcheck and actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pip checks the wheel against the sha256 hashes in .github/requirements/uv.txt (from PyPI).
+      # Only uv and uvx go on PATH, not the venv's python.
+      - name: Install pinned uv (hash-checked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+            --require-hashes --only-binary=:all: --no-deps -r .github/requirements/uv.txt
+          mkdir -p "$RUNNER_TEMP/uv-bin"
+          ln -s "$RUNNER_TEMP/uv-venv/bin/uv" "$RUNNER_TEMP/uv-venv/bin/uvx" "$RUNNER_TEMP/uv-bin/"
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv-bin/uv" --version
+
+      - name: Run shellcheck on every tracked .sh file
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+          if [[ ${#scripts[@]} -eq 0 ]]; then
+            echo '::error::No tracked .sh file found.'
+            exit 1
+          fi
+          printf 'shellcheck %s\n' "${scripts[@]}"
+          uvx --from 'shellcheck-py==0.11.0.1' shellcheck "${scripts[@]}"
+
+      # --with puts the same pinned shellcheck on actionlint's PATH, so the run: blocks are checked
+      # with it rather than with whatever shellcheck the runner image has.
+      # actionlint-py is published only as an sdist: uvx builds it, and its build step downloads the
+      # actionlint release from GitHub and checks it against a sha256 that the package carries.
+      - name: Run actionlint on .github/workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          uvx --from 'actionlint-py==1.7.12.25' --with 'shellcheck-py==0.11.0.1' actionlint -color
