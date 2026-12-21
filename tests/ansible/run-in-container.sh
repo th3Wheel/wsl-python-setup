@@ -203,6 +203,32 @@ YAML
   [[ -d "${home}/code" ]] || fail "${home}/code is missing"
   pass "${home}/code exists"
 
+  # uv leaves a python3 that it didn't make and still exits 0; the playbook must stop and name it,
+  # and must not delete it (uv's --force would).
+  echo "===== A python3 in ${bin} that uv didn't make"
+  local planted_log="${work_dir}/planted.log" rc=0
+  mv "${bin}/python3" "${work_dir}/python3.uv"
+  printf '#!/bin/sh\necho planted\n' >"${bin}/python3"
+  chown "${TEST_USER}:" "${bin}/python3"
+  chmod 0755 "${bin}/python3"
+  # shellcheck disable=SC2310 # the failure is the expected result, so set -e must not stop here
+  run_playbook "${work_dir}/vars.yml" >"${planted_log}" 2>&1 || rc=$?
+  if [[ ${rc} -eq 0 ]]; then
+    cat "${planted_log}"
+    fail "the playbook reported success with a python3 in ${bin} that uv didn't make"
+  fi
+  if ! grep -q 'TASK \[Check that python and python3 in ~/.local/bin are the default version\]' "${planted_log}" ||
+    ! grep -q "${bin}/python3 did not report Python 3.14" "${planted_log}" ||
+    grep -q "${bin}/python and" "${planted_log}"; then
+    cat "${planted_log}"
+    fail "the playbook failed, but not at the python check naming only ${bin}/python3"
+  fi
+  local planted
+  planted=$(cat "${bin}/python3")
+  [[ ${planted} == $'#!/bin/sh\necho planted' ]] || fail "the playbook changed or removed the planted ${bin}/python3"
+  pass "a python3 that uv didn't make stops the run, is named, and stays as it was"
+  mv -f "${work_dir}/python3.uv" "${bin}/python3"
+
   echo "ALL CHECKS PASSED"
 }
 

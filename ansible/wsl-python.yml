@@ -187,6 +187,45 @@
           changed_when: >-
             'Installed' in (uv_python_default.stdout + uv_python_default.stderr)
 
+        # uv leaves a python or python3 that it didn't make in ~/.local/bin, warns, and
+        # still exits 0. Its --force would delete that file, so it is never used here:
+        # the run stops instead and names the files to move aside.
+        - name: Ask python and python3 in ~/.local/bin for their version
+          ansible.builtin.command:
+            argv:
+              - "{{ user_home }}/.local/bin/{{ item }}"
+              - -c
+              - "import sys; print('%d.%d' % sys.version_info[:2])"
+          loop: [python, python3]
+          register: python_on_path
+          changed_when: false
+          failed_when: false
+
+        - name: Check that python and python3 in ~/.local/bin are the default version
+          ansible.builtin.assert:
+            that:
+              - python_wrong | length == 0
+            fail_msg: >-
+              {{ python_wrong | map('regex_replace', '^', user_home ~ '/.local/bin/') | join(' and ') }}
+              did not report Python {{ python_default }}: uv does not replace a
+              python or python3 that it didn't make, and the setup never deletes
+              your files. Move each such file aside (for example with
+              mv FILE FILE.old), then run the setup again. To undo, move it back.
+            quiet: true
+          vars:
+            python_wrong: >-
+              {{
+                python_on_path.results
+                | rejectattr('rc', 'equalto', 0)
+                | map(attribute='item')
+                | list
+                + python_on_path.results
+                | selectattr('rc', 'equalto', 0)
+                | rejectattr('stdout', 'equalto', python_default)
+                | map(attribute='item')
+                | list
+              }}
+
         - name: Put ~/.local/bin first on PATH and turn on uv completion
           ansible.builtin.blockinfile:
             path: "{{ user_home }}/.bashrc"
