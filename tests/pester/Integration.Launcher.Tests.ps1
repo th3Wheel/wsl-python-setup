@@ -90,8 +90,8 @@ Describe 'Install-WslPython.cmd passes arguments through (-DryRun)' -Tag 'Window
         $result.Output -join "`n" | Should -Not -Match 'Still no administrator rights|Asking for administrator rights'
     }
 
-    It 'passes Option B values through' {
-        $result = Invoke-Launcher -Arguments '-Option B -DevDriveLetter e -DryRun'
+    It 'passes Option B values through, lower case included' {
+        $result = Invoke-Launcher -Arguments '-Option b -DevDriveLetter e -DryRun'
         $result.ExitCode | Should -Be 0
         $result.Settings.Option | Should -BeExactly 'B'
         $result.Settings.DevDriveLetter | Should -BeExactly 'E'

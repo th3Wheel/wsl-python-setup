@@ -195,6 +195,17 @@ Describe 'Resolve-SetupSetting precedence' -Tag 'Unit' {
         $s.Option | Should -BeExactly 'B'
     }
 
+    It 'takes lower-case -Option <Given> like <Expected>, as ValidateSet does' -ForEach @(
+        @{ Given = 'b'; Expected = 'B' }
+        @{ Given = 'a'; Expected = 'A' }
+    ) {
+        $given = Get-GivenParameter -Override @{ Option = $Given; DevDriveLetter = 'e' }
+        $s = Resolve-SetupSetting -Bound @{ Option = $true; DevDriveLetter = $true } -Given $given -Ask $false
+        $s.Option | Should -BeExactly $Expected
+        if ($Expected -eq 'B') { $s.WslRoot | Should -BeExactly 'E:\WSL' } else { $s.WslRoot | Should -BeExactly '' }
+        Test-SetupSetting -Settings $s | Should -BeTrue
+    }
+
     It 'derives WslRoot again when a new drive letter is given without asking' {
         $s = Resolve-SetupSetting -Bound @{ DevDriveLetter = $true } -Given (Get-GivenParameter -Override @{ DevDriveLetter = 'f' }) -Ask $false -Saved $script:Saved
         $s.DevDriveLetter | Should -BeExactly 'F'

@@ -1190,6 +1190,8 @@ function Resolve-SetupSetting {
     elseif (-not $s.LinuxUserChosen) {
         $s.LinuxUser = Get-DefaultLinuxUser
     }
+    # ValidateSet takes -Option b, but the checks after this compare case-sensitively.
+    $s.Option = $s.Option.ToUpperInvariant()
     $s.DevDriveLetter = $s.DevDriveLetter.ToUpperInvariant()
 
     if ($Ask) {
