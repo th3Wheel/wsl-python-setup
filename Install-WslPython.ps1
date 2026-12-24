@@ -58,6 +58,8 @@
     TrustedInstaller can change; missing ones are created locked like WslRoot,
     with an INFO line each, and listed with WslRoot in created-folders.txt in
     the work folder (README, Clean up, says how to undo them).
+    Must not contain % or control characters: the clean-up commands for it
+    are for Command Prompt, which expands %NAME% even inside quotes.
 
 .PARAMETER DistroName
     WSL distribution to install and set up. Default: Debian.
@@ -201,7 +203,7 @@ $script:CreatedFoldersPath = Join-Path -Path $script:StateDir -ChildPath 'create
 $script:UserNamePattern = '(?-i)^[a-z_][a-z0-9_-]{0,31}\z'
 $script:PythonPattern = '^3\.\d{1,2}\z'
 $script:DistroPattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\z'
-$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:\p{Cc}]*\z'
+$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:%\p{Cc}]*\z'
 $script:GitNamePattern = '^[^{}%\p{Cc}]*\z'
 $script:GitEmailPattern = '^[^@\s{}%\p{Cc}]+@[^@\s{}%\p{Cc}]+\z'
 $script:GitForbiddenPattern = '[{}%\p{Cc}]'
@@ -1181,7 +1183,7 @@ function Test-SetupSetting {
         throw "Git email '$($Settings.GitUserEmail)' doesn't look like an email address."
     }
     if ($Settings.Option -eq 'B' -and $Settings.WslRoot -notmatch $script:WslRootPattern) {
-        throw "WslRoot '$($Settings.WslRoot)' must be a full path such as D:\WSL."
+        throw "WslRoot '$($Settings.WslRoot)' must be a full path such as D:\WSL, without % (Command Prompt, where its clean-up commands run, expands %NAME%), control characters or any of `" * ? < > | : after the drive."
     }
     if ($Settings.Option -eq 'B' -and $Settings.WslRoot.Substring(0, 1) -ine $Settings.DevDriveLetter) {
         $rootDrive = $Settings.WslRoot.Substring(0, 1).ToUpperInvariant()
@@ -1261,7 +1263,7 @@ function Resolve-SetupSetting {
                 $rootDefault = '{0}:\WSL' -f $s.DevDriveLetter
                 if ($s.WslRoot -ne '' -and $s.WslRoot -like ('{0}:*' -f $s.DevDriveLetter)) { $rootDefault = $s.WslRoot }
                 # Only paths on the Dev Drive pass, so another drive is asked again here instead of failing after the last question.
-                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern (Get-WslRootPattern -DriveLetter $s.DevDriveLetter) -Hint ('Type a full path on the Dev Drive, such as {0}:\WSL.' -f $s.DevDriveLetter)
+                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern (Get-WslRootPattern -DriveLetter $s.DevDriveLetter) -Hint ('Type a full path on the Dev Drive, such as {0}:\WSL (no %).' -f $s.DevDriveLetter)
             }
         }
         if (-not $Bound.ContainsKey('DistroName')) {

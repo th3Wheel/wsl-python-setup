@@ -245,6 +245,12 @@ Describe 'Resolve-SetupSetting precedence' -Tag 'Unit' {
             $pattern | Should -BeExactly ('^[Ee]:' + $script:WslRootPattern.Substring('^[A-Za-z]:'.Length))
             'E:\a|b' | Should -Not -Match $pattern
         }
+
+        It 'refuses a % path, which Command Prompt would expand in the clean-up commands' {
+            $pattern = Get-WslRootPattern -DriveLetter 'D'
+            'D:\%USERNAME%\WSL' | Should -Not -Match $pattern
+            'D:\WSL%' | Should -Not -Match $pattern
+        }
     }
 
     Context 'interactive answers (Read-Host mocked)' {
@@ -289,7 +295,19 @@ Describe 'Resolve-SetupSetting precedence' -Tag 'Unit' {
             $s = Resolve-SetupSetting -Bound @{} -Given (Get-GivenParameter) -Ask $true
             $script:Answers.Count | Should -Be 0
             $s.WslRoot | Should -BeExactly 'd:\Dev\WSL'
-            Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like "'C:\WSL' isn't valid. Type a full path on the Dev Drive, such as D:\WSL." }
+            Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -like "'C:\WSL' isn't valid. Type a full path on the Dev Drive, such as D:\WSL (no %)." }
+            Should -Invoke Read-Host -Times 2 -Exactly -ParameterFilter { $Prompt -like 'Folder for WSL files*' }
+            Test-SetupSetting -Settings $s | Should -BeTrue
+        }
+
+        It 'asks again when the folder for WSL files holds a %' {
+            Mock Write-StatusLine {}
+            # Option, letter, folder (with %, then without), distribution, user, versions, default, git name, git email.
+            foreach ($answer in @('B', 'D', 'D:\%USERNAME%\WSL', 'D:\WSL', '', '', '', '', '', '')) { $script:Answers.Enqueue($answer) }
+            $s = Resolve-SetupSetting -Bound @{} -Given (Get-GivenParameter) -Ask $true
+            $script:Answers.Count | Should -Be 0
+            $s.WslRoot | Should -BeExactly 'D:\WSL'
+            Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter { $Level -eq 'WARN' -and $Message -eq "'D:\%USERNAME%\WSL' isn't valid. Type a full path on the Dev Drive, such as D:\WSL (no %)." }
             Should -Invoke Read-Host -Times 2 -Exactly -ParameterFilter { $Prompt -like 'Folder for WSL files*' }
             Test-SetupSetting -Settings $s | Should -BeTrue
         }

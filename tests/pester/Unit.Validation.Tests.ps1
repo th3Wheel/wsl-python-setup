@@ -167,9 +167,16 @@ Describe 'Test-SetupSetting' -Tag 'Unit' {
             @{ Root = 'D:\a:b' }
             @{ Root = 'D:\a|b' }
             @{ Root = "D:\a`tb" }
+            @{ Root = 'D:\%USERNAME%\WSL' }
+            @{ Root = 'D:\WSL%' }
         ) {
             { Test-SetupSetting -Settings (Get-TestSetting -Override @{ Option = 'B'; WslRoot = $Root }) } |
                 Should -Throw -ExpectedMessage '*WslRoot*'
+        }
+
+        It 'rejects -WslRoot D:\%USERNAME%\WSL, which Command Prompt would expand in the clean-up commands' {
+            $settings = Get-TestSetting -Override @{ Option = 'B'; DevDriveLetter = 'D'; WslRoot = 'D:\%USERNAME%\WSL' }
+            { Test-SetupSetting -Settings $settings } | Should -Throw -ExpectedMessage "WslRoot 'D:\%USERNAME%\WSL' must be a full path such as D:\WSL, without % *"
         }
 
         It 'ignores WslRoot for Option A' {
