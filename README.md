@@ -148,18 +148,18 @@ Then, from an elevated Command Prompt, for each folder on the way to `-WslRoot` 
   rmdir "D:\Dev"
   ```
 
-- To keep the folder but give it back the permissions of the folder above it, turn inheritance back on, then drop the entries the setup set:
+- To keep the folder but give it back the permissions of the folder above it, first remove `-WslRoot` (see below), then turn inheritance back on and drop the entries the setup set:
 
   ```bat
   icacls "D:\Dev" /inheritance:e
   icacls "D:\Dev" /reset
   ```
 
-  Without `/t` this changes only that folder; `-WslRoot` below it keeps its own lock.
+  Don't do this while `-WslRoot` is still there: keep the lock. `-WslRoot`'s own lock doesn't help then: on a drive with default permissions, the reopened folder gives Authenticated Users Modify, which includes renaming it, so another account could rename it while WSL is stopped and put a different folder, with a different disk image, at the `-WslRoot` path.
 
-`-WslRoot` itself holds Debian's disk, swap file and crash dumps. Delete it only after `wsl --unregister <DistroName>` (which deletes Debian and everything in it), with `rmdir /s /q "<WslRoot>"`.
+`-WslRoot` itself holds Debian's disk, swap file and crash dumps. Delete it only after `wsl --unregister <DistroName>` (which deletes Debian and everything in it), with `rmdir /s /q "<WslRoot>"`. If you keep using WSL, also remove the `swapFile` and `crashDumpFolder` lines that point into it from `%USERPROFILE%\.wslconfig`, then run `wsl --shutdown`, so WSL doesn't write there again.
 
-If the setup stopped because a folder on the way could be changed by other accounts, its `ERROR` line names the folder and gives the `icacls` command that locks it like `-WslRoot`, and the two commands above undo that too. Using a folder directly on the drive, such as `D:\WSL`, avoids the question.
+If the setup stopped because a folder on the way could be changed by other accounts, its `ERROR` line names the folder and gives the `icacls` command that locks it like `-WslRoot`. Keep that lock while `-WslRoot` exists; the two commands above undo it, and the same order applies: `wsl --unregister <DistroName>`, then `rmdir /s /q "<WslRoot>"`, then the two `icacls` commands. Using a folder directly on the drive, such as `D:\WSL`, avoids the question.
 
 ## Testing
 

@@ -277,7 +277,7 @@ Describe 'Protect-WslRoot below folders on a drive of its own, unmocked' -Tag 'W
         $noted | Should -Contain $parent
         $noted | Should -Contain $path
 
-        # Undo exactly as the README says, for the parent only.
+        # The README's undo commands, for the parent only. The README runs them only after WslRoot is removed; WslRoot stays here to show that they leave it alone.
         $output = & icacls.exe $parent /inheritance:e 2>&1
         $LASTEXITCODE | Should -Be 0 -Because "$output"
         $output = & icacls.exe $parent /reset 2>&1
