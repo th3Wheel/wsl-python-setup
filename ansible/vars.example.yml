@@ -2,7 +2,7 @@
 # Example vars file for wsl-python.yml. Install-WslPython.ps1 writes one like
 # it for you (%ProgramFiles%\WslPythonSetup\vars.yml).
 #
-# Use:  sudo ansible-playbook wsl-python.yml -e @vars.yml
+# Use:  sudo /usr/bin/ansible-playbook wsl-python.yml -e @vars.yml
 #
 # Keep the !unsafe tags on the git values: they stop Ansible from treating the
 # text as a template. Inside '...' write a ' as ''.

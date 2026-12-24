@@ -5,10 +5,11 @@
 # Linux user: base packages, ~/code, uv (through pipx), ruff and ty as uv tools,
 # uv-managed CPython, bash completion and, optionally, a git identity.
 #
-# Run it as root inside the distro (Install-WslPython.ps1 does this for you):
-#   ANSIBLE_PIPELINING=1 ansible-playbook wsl-python.yml -e @vars.yml
+# Run it as root inside the distro with apt's ansible-playbook
+# (Install-WslPython.ps1 does this for you):
+#   ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook wsl-python.yml -e @vars.yml
 # or, as your own user:
-#   sudo ansible-playbook wsl-python.yml -e target_user=yourname
+#   sudo /usr/bin/ansible-playbook wsl-python.yml -e target_user=yourname
 #
 # In a vars file, tag git_user_name and git_user_email with !unsafe (see
 # vars.example.yml) so Ansible never treats them as templates.

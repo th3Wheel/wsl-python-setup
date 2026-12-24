@@ -205,6 +205,23 @@ Describe 'Install-Distro' -Tag 'Unit' {
     }
 }
 
+Describe 'Invoke-Playbook' -Tag 'Unit' {
+    BeforeAll {
+        Mock Write-PlaybookVar {}
+        Mock Write-StatusLine {}
+        Mock Invoke-DistroCommand { return [pscustomobject]@{ ExitCode = 0; Output = @('/mnt/c/work/file') } }
+        Mock Invoke-Native { return [pscustomobject]@{ ExitCode = 0; Output = @() } }
+    }
+
+    It 'runs apt''s /usr/bin/ansible-playbook as root, not whichever ansible-playbook comes first on PATH' {
+        Invoke-Playbook -Settings (Get-TestSetting)
+        Should -Invoke Invoke-Native -Times 1 -Exactly -ParameterFilter {
+            $FilePath -eq 'wsl.exe' -and $ArgumentList -contains '/usr/bin/ansible-playbook' -and $ArgumentList -notcontains 'ansible-playbook' -and
+            ($ArgumentList -join ' ') -like '-d Debian -u root --cd / --exec env * /usr/bin/ansible-playbook /mnt/c/work/file -e @/mnt/c/work/file'
+        }
+    }
+}
+
 Describe 'Invoke-Setup order' -Tag 'Unit' {
     BeforeAll {
         $script:Calls = New-Object -TypeName 'System.Collections.Generic.List[string]'

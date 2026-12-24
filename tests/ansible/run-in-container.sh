@@ -70,7 +70,7 @@ run_playbook() {
   (
     cd /
     env ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-      ANSIBLE_PIPELINING=1 ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}"
+      ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}"
   )
 }
 
@@ -97,7 +97,7 @@ expect_rejected() {
 }
 
 ansible_core_version() {
-  ansible-playbook --version | sed -n '1s/.*\[core \([^]]*\)\].*/ansible-core \1/p'
+  /usr/bin/ansible-playbook --version | sed -n '1s/.*\[core \([^]]*\)\].*/ansible-core \1/p'
 }
 
 recap_changed() {

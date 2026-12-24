@@ -7,7 +7,7 @@ One command that does what the WSL Python setup guide walks through by hand: WSL
 - Installs or updates WSL 2 (with no Ubuntu), and sets the GUI layer off in `%UserProfile%\.wslconfig` without touching your other settings.
 - Option B: keeps Debian's disk, swap file and crash dumps on your Dev Drive (under `-WslRoot`, `D:\WSL` by default). That folder is locked so only you, SYSTEM and Administrators can open it. If it already exists, the script first checks everything in it without following links: a junction or symbolic link anywhere inside, or anything owned by another user, stops the setup with the path to move or delete. Otherwise it locks the folder, makes everything inside inherit that, and prints a `WARN` line. Every run checks the entries inside again, also when the folder is already locked, so a run that stopped halfway through is finished by the next one. The folders between the drive root and `-WslRoot` (none for `D:\WSL`) must be real folders, not junctions or symbolic links, that only you, SYSTEM, Administrators and TrustedInstaller can change; otherwise the setup stops before it changes anything and names the folder. Missing ones are created locked like `-WslRoot`, each with an `INFO` line, and listed in `created-folders.txt` in the work folder so you can undo them (see [Clean up](#clean-up)).
 - Installs Debian and creates your Linux user (you type its password yourself; the script never sees it).
-- Runs an Ansible playbook inside Debian: package upgrade and base packages, `~/code`, uv (through pipx), ruff and ty, Python 3.14 and 3.15, `~/.local/bin` first on `PATH`, bash completion, and your git name and email if you give them. If `~/.local/bin` already holds a `python` or `python3` that uv didn't make, uv won't replace it: the playbook stops, names the file to move aside, and never deletes it.
+- Runs an Ansible playbook inside Debian, with the `ansible-playbook` that apt installed (`/usr/bin/ansible-playbook`, never another copy earlier on `PATH`): package upgrade and base packages, `~/code`, uv (through pipx), ruff and ty, Python 3.14 and 3.15, `~/.local/bin` first on `PATH`, bash completion, and your git name and email if you give them. If `~/.local/bin` already holds a `python` or `python3` that uv didn't make, uv won't replace it: the playbook stops, names the file to move aside, and never deletes it.
 - Makes your user Debian's default user, so `wsl -d Debian` no longer opens as root.
 
 ```mermaid
@@ -93,13 +93,13 @@ Inside Debian, from this folder (Windows drives are under `/mnt`, for example `/
 sudo apt install -y ansible-core
 cd ansible
 cp vars.example.yml ~/wsl-python-vars.yml   # set target_user, and git name/email if you want
-sudo ANSIBLE_PIPELINING=1 ansible-playbook wsl-python.yml -e @"$HOME/wsl-python-vars.yml"
+sudo ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook wsl-python.yml -e @"$HOME/wsl-python-vars.yml"
 ```
 
 The vars file is YAML. Keep the `!unsafe` tags on the git values: they stop Ansible from treating the text as a template, and they are the real protection. The playbook's check for `{ }` in the git values runs after Ansible has already read them, so it can't stop a template in an untagged value; it only catches stray braces. Or skip the file and pass only your user name:
 
 ```bash
-sudo ansible-playbook wsl-python.yml -e target_user="$USER"
+sudo /usr/bin/ansible-playbook wsl-python.yml -e target_user="$USER"
 ```
 
 The playbook checks for ansible-core 2.16 or later (Debian 12's 2.14 is too old) and only uses its built-in modules.

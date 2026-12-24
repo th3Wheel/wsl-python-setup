@@ -2017,7 +2017,8 @@ function Write-PlaybookVar {
 function Invoke-Playbook {
     <#
     .SYNOPSIS
-        Step 8: writes vars.yml and runs the locked copy of ansible\wsl-python.yml inside the distro as root.
+        Step 8: writes vars.yml and runs the locked copy of ansible\wsl-python.yml inside the distro as root,
+        with apt's /usr/bin/ansible-playbook.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [pscustomobject] $Settings)
@@ -2034,9 +2035,10 @@ function Invoke-Playbook {
 
     Write-StatusLine -Level INFO -Message 'Running the Ansible playbook inside the distro. The first run downloads uv, Python, ruff and ty.'
     # No colour at all (so no dark blue or grey), and no warnings about the implicit localhost.
+    # apt's copy by full path, the one whose version Assert-DistroAnsibleCore checked, never another one earlier on PATH.
     $playArgs = @('-d', $distro, '-u', 'root', '--cd', '/', '--exec', 'env',
         'ANSIBLE_NOCOLOR=1', 'ANSIBLE_LOCALHOST_WARNING=False', 'ANSIBLE_INVENTORY_UNPARSED_WARNING=False', 'ANSIBLE_PIPELINING=1',
-        'ansible-playbook', $linuxPaths[0], '-e', ('@' + $linuxPaths[1]))
+        '/usr/bin/ansible-playbook', $linuxPaths[0], '-e', ('@' + $linuxPaths[1]))
     $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList $playArgs
     Write-StatusLine -Level OK -Message 'Playbook finished.'
 }
