@@ -1869,9 +1869,14 @@ function Assert-NewDistroSupported {
     $distro = [string]$Settings.DistroName
     if ($Installed -or $distro -eq 'Debian') { return }
     $state = "isn't installed"
-    if (-not $PlatformReady) { $state = "can't be installed yet, because WSL 2 isn't ready" }
+    $next = 'Run'
+    if (-not $PlatformReady) {
+        # An old inbox WSL, where wsl --version fails, lands here too, so the distro may well be installed.
+        $state = "can't be checked, because WSL 2 isn't ready to list the installed distros"
+        $next = ('If {0} is already installed, run wsl --update, then run the setup again. Otherwise, run' -f $distro)
+    }
     throw ('-DistroName {0} {1}, and the setup only installs Debian (Debian 13, trixie, is the supported target), so it stops here, before it changes WSL, .wslconfig or the Dev Drive. ' +
-        'Run Install-WslPython.cmd -DistroName Debian instead. To use {0} anyway, install it yourself once WSL 2 works, then run the setup again: it checks whether {0} offers a new enough ansible-core.') -f $distro, $state
+        '{2} Install-WslPython.cmd -DistroName Debian instead. To use {0} anyway, install it yourself once WSL 2 works, then run the setup again: it checks whether {0} offers a new enough ansible-core.') -f $distro, $state, $next
 }
 
 function Install-BootstrapPackage {

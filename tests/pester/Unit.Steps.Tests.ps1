@@ -338,9 +338,23 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         $script:PlatformReady = $false
         Mock Test-DistroInstalled { return $true }
         { Invoke-Setup -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) -IsResume $false } |
-            Should -Throw -ExpectedMessage "-DistroName Ubuntu-22.04 can't be installed yet, because WSL 2 isn't ready, and the setup only installs Debian*"
+            Should -Throw -ExpectedMessage "-DistroName Ubuntu-22.04 can't be checked, because WSL 2 isn't ready to list the installed distros, and the setup only installs Debian*"
         Should -Invoke Test-DistroInstalled -Times 0 -Exactly
         $script:Calls.Count | Should -Be 0
+    }
+
+    It 'says to run wsl --update when WSL is not ready, in case the distro is installed on an old inbox WSL' {
+        $message = ''
+        try { Assert-NewDistroSupported -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) -Installed $false -PlatformReady $false } catch { $message = $_.Exception.Message }
+        $message.Contains('before it changes WSL, .wslconfig or the Dev Drive. If Ubuntu-22.04 is already installed, run wsl --update, then run the setup again. Otherwise, run Install-WslPython.cmd -DistroName Debian instead.') | Should -BeTrue -Because $message
+    }
+
+    It 'does not mention wsl --update when WSL is ready and the distro is not installed' {
+        $message = ''
+        try { Assert-NewDistroSupported -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) -Installed $false -PlatformReady $true } catch { $message = $_.Exception.Message }
+        $message.Contains("isn't installed, and the setup only installs Debian") | Should -BeTrue -Because $message
+        $message.Contains('before it changes WSL, .wslconfig or the Dev Drive. Run Install-WslPython.cmd -DistroName Debian instead.') | Should -BeTrue -Because $message
+        $message | Should -Not -BeLike '*wsl --update*'
     }
 
     It 'lets an installed distro other than Debian through to the ansible-core check' {
