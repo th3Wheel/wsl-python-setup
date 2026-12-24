@@ -6,6 +6,9 @@
 #
 # Keep the !unsafe tags on the git values: they stop Ansible from treating the
 # text as a template. Inside '...' write a ' as ''.
+#
+# Keep the Python versions in quotes too: YAML reads an unquoted 3.14 as a
+# number and 3.10 as 3.1, and the playbook refuses them.
 target_user: 'yourname'
 python_versions:
   - '3.14'

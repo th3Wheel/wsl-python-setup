@@ -97,7 +97,7 @@ expect_rejected() {
   pass "${label}: rejected by the git identity assert"
 }
 
-# A Python version that isn't X.Y (uv reports X.Y) must stop the run at the variable check, before any change.
+# A Python version that isn't a quoted X.Y (uv reports X.Y) must stop the run at the variable check, before any change.
 expect_version_rejected() {
   local label=$1 log_file rc=0
   shift
@@ -106,7 +106,7 @@ expect_version_rejected() {
   run_playbook "${work_dir}/vars.yml" "$@" >"${log_file}" 2>&1 || rc=$?
   if [[ ${rc} -eq 0 ]]; then
     cat "${log_file}"
-    fail "${label}: the playbook accepted a Python version that isn't in X.Y form ($*)"
+    fail "${label}: the playbook accepted a Python version that isn't a quoted X.Y ($*)"
   fi
   if ! grep -q 'TASK \[Check the variables\]' "${log_file}" ||
     ! grep -q 'must be a Python version in X.Y form' "${log_file}"; then
@@ -171,9 +171,12 @@ YAML
   expect_rejected "untagged" "${work_dir}/vars.untagged.yml"
   expect_rejected "tagged-unsafe" "${work_dir}/vars.unsafe.yml"
 
-  echo "===== Python versions not in X.Y form"
+  echo "===== Python versions not a quoted X.Y"
   expect_version_rejected "exact-default" -e python_default=3.14.2 -e '{"python_versions": ["3.14.2"]}'
   expect_version_rejected "exact-in-list" -e '{"python_versions": ["3.14", "3.15.1"]}'
+  # Unquoted, YAML and JSON read them as numbers (3.10 as 3.1): refused, not cast to text.
+  expect_version_rejected "unquoted" -e '{"python_versions": [3.14], "python_default": 3.14}'
+  expect_version_rejected "unquoted-in-list" -e '{"python_versions": ["3.14", 3.15]}'
 
   local run changed
   for run in 1 2; do
