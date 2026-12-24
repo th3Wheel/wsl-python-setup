@@ -64,13 +64,14 @@ create_test_user() {
   fi
 }
 
-# Same environment and arguments as Invoke-Playbook.
+# Same environment and arguments as Invoke-Playbook; any further arguments (extra -e) go last.
 run_playbook() {
   local vars_file=$1
+  shift
   (
     cd /
     env ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-      ANSIBLE_PIPELINING=1 ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}"
+      ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}" "$@"
   )
 }
 
@@ -96,8 +97,31 @@ expect_rejected() {
   pass "${label}: rejected by the git identity assert"
 }
 
+# A Python version that isn't a quoted X.Y (uv reports X.Y) must stop the run at the variable check, before any change.
+expect_version_rejected() {
+  local label=$1 log_file rc=0
+  shift
+  log_file="${work_dir}/${label}.log"
+  # shellcheck disable=SC2310 # the failure is the expected result, so set -e must not stop here
+  run_playbook "${work_dir}/vars.yml" "$@" >"${log_file}" 2>&1 || rc=$?
+  if [[ ${rc} -eq 0 ]]; then
+    cat "${log_file}"
+    fail "${label}: the playbook accepted a Python version that isn't a quoted X.Y ($*)"
+  fi
+  if ! grep -q 'TASK \[Check the variables\]' "${log_file}" ||
+    ! grep -q 'must be a Python version in X.Y form' "${log_file}"; then
+    cat "${log_file}"
+    fail "${label}: the playbook failed, but not at the variable check"
+  fi
+  if grep -q 'TASK \[Install base packages\]' "${log_file}"; then
+    cat "${log_file}"
+    fail "${label}: the playbook went on past the variable check"
+  fi
+  pass "${label}: rejected by the variable check"
+}
+
 ansible_core_version() {
-  ansible-playbook --version | sed -n '1s/.*\[core \([^]]*\)\].*/ansible-core \1/p'
+  /usr/bin/ansible-playbook --version | sed -n '1s/.*\[core \([^]]*\)\].*/ansible-core \1/p'
 }
 
 recap_changed() {
@@ -147,6 +171,13 @@ YAML
   expect_rejected "untagged" "${work_dir}/vars.untagged.yml"
   expect_rejected "tagged-unsafe" "${work_dir}/vars.unsafe.yml"
 
+  echo "===== Python versions not a quoted X.Y"
+  expect_version_rejected "exact-default" -e python_default=3.14.2 -e '{"python_versions": ["3.14.2"]}'
+  expect_version_rejected "exact-in-list" -e '{"python_versions": ["3.14", "3.15.1"]}'
+  # Unquoted, YAML and JSON read them as numbers (3.10 as 3.1): refused, not cast to text.
+  expect_version_rejected "unquoted" -e '{"python_versions": [3.14], "python_default": 3.14}'
+  expect_version_rejected "unquoted-in-list" -e '{"python_versions": ["3.14", 3.15]}'
+
   local run changed
   for run in 1 2; do
     echo "===== Run ${run}"
@@ -192,16 +223,42 @@ YAML
   pass "python and python3 are ${bin}/python3 (${version})"
 
   output=$(user_value 'git config --global --get user.name')
-  [[ ${output} == "Tester O'Test" ]] || fail "git user.name is '${output}', not the value from vars.yml"
+  [[ ${output} == "Tester O'Test \$HOME" ]] || fail "git user.name is '${output}', not the value from vars.yml"
   output=$(user_value 'git config --global --get user.email')
   [[ ${output} == "tester@example.invalid" ]] || fail "git user.email is '${output}', not the value from vars.yml"
-  pass "git identity set, apostrophe intact"
+  pass "git identity set, apostrophe and \$HOME intact"
 
   grep -qx "default=${TEST_USER}" /etc/wsl.conf || fail "/etc/wsl.conf has no default=${TEST_USER}"
   pass "/etc/wsl.conf makes ${TEST_USER} the default user"
 
   [[ -d "${home}/code" ]] || fail "${home}/code is missing"
   pass "${home}/code exists"
+
+  # uv leaves a python3 that it didn't make and still exits 0; the playbook must stop and name it,
+  # and must not delete it (uv's --force would).
+  echo "===== A python3 in ${bin} that uv didn't make"
+  local planted_log="${work_dir}/planted.log" rc=0
+  mv "${bin}/python3" "${work_dir}/python3.uv"
+  printf '#!/bin/sh\necho planted\n' >"${bin}/python3"
+  chown "${TEST_USER}:" "${bin}/python3"
+  chmod 0755 "${bin}/python3"
+  # shellcheck disable=SC2310 # the failure is the expected result, so set -e must not stop here
+  run_playbook "${work_dir}/vars.yml" >"${planted_log}" 2>&1 || rc=$?
+  if [[ ${rc} -eq 0 ]]; then
+    cat "${planted_log}"
+    fail "the playbook reported success with a python3 in ${bin} that uv didn't make"
+  fi
+  if ! grep -q 'TASK \[Check that python and python3 in ~/.local/bin are the default version\]' "${planted_log}" ||
+    ! grep -q "${bin}/python3 did not report Python 3.14" "${planted_log}" ||
+    grep -q "${bin}/python and" "${planted_log}"; then
+    cat "${planted_log}"
+    fail "the playbook failed, but not at the python check naming only ${bin}/python3"
+  fi
+  local planted
+  planted=$(cat "${bin}/python3")
+  [[ ${planted} == $'#!/bin/sh\necho planted' ]] || fail "the playbook changed or removed the planted ${bin}/python3"
+  pass "a python3 that uv didn't make stops the run, is named, and stays as it was"
+  mv -f "${work_dir}/python3.uv" "${bin}/python3"
 
   echo "ALL CHECKS PASSED"
 }

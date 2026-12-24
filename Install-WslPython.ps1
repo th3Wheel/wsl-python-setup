@@ -21,11 +21,23 @@
     Administrators can read or change (other users can't create anything under
     Program Files, so nobody can plant or swap it beforehand). It holds your saved choices
     (state.json), the Ansible vars file (vars.yml), a log of every run
-    (setup-<timestamp>.log) and a copy of this script and the playbook
+    (setup-<timestamp>.log), the folders Option B created on the way to
+    WslRoot (created-folders.txt) and a copy of this script and the playbook
     (payload\). The resume task and Ansible use that copy, never the folder you
     downloaded. A later run offers the saved choices as its defaults.
     No password ever passes through this script: you type your Linux password
     straight into passwd when asked.
+
+    Run it as the account you want WSL for. If the administrator prompt is
+    approved with another account (a standard user asking an administrator to
+    type their password), the script stops before it changes anything: WSL,
+    .wslconfig and the resume task would belong to that other account. The
+    check compares the elevated account with the user Windows records for the
+    same session (or, if that can't be read, with the owner of the desktop,
+    explorer.exe: every desktop shell's owner must be readable, and all the
+    same account). If neither can be read, the script stops too. Only a session
+    that Windows confirms has no user, and that has no desktop either, such as
+    a CI runner, has nobody to compare with and is let through.
 
 .PARAMETER Option
     A = no Dev Drive (Debian goes to WSL's default place on C:).
@@ -36,10 +48,18 @@
     Option B only. Drive letter of an existing Dev Drive. Default: D.
 
 .PARAMETER WslRoot
-    Option B only. Folder for WSL files on the Dev Drive. Default: <Letter>:\WSL.
+    Option B only. Folder for WSL files on the Dev Drive (it must be on the
+    drive DevDriveLetter names). Default: <Letter>:\WSL.
     Debian's disk goes to <WslRoot>\<DistroName>, swap and crash dumps under
     <WslRoot> too. The script locks WslRoot so only you, SYSTEM and
     Administrators can open it (inheritance off), also when it already exists.
+    The folders between the drive root and WslRoot must be real folders (not
+    junctions or symbolic links) that only you, SYSTEM, Administrators and
+    TrustedInstaller can change; missing ones are created locked like WslRoot,
+    with an INFO line each, and listed with WslRoot in created-folders.txt in
+    the work folder (README, Clean up, says how to undo them).
+    Must not contain % or control characters: the clean-up commands for it
+    are for Command Prompt, which expands %NAME% even inside quotes.
 
 .PARAMETER DistroName
     WSL distribution to install and set up. Default: Debian.
@@ -72,6 +92,12 @@
 .PARAMETER Resume
     Continues with the saved choices. The scheduled task uses it after the
     reboot; you can also use it to retry a resumed run that stopped.
+
+.PARAMETER FromTask
+    Set by the resume task only. The window waits for Enter before it closes,
+    on success and on failure, so the result of the resumed run can be read.
+    Install-WslPython.cmd pauses by itself, so a run started by hand doesn't
+    need it.
 
 .PARAMETER DryRun
     Prints the settings this run would use (your parameters, then the
@@ -132,6 +158,8 @@ param(
 
     [switch] $Resume,
 
+    [switch] $FromTask,
+
     [switch] $DryRun
 )
 
@@ -169,11 +197,13 @@ $script:PayloadDir = Join-Path -Path $script:StateDir -ChildPath 'payload'
 $script:PayloadScriptPath = Join-Path -Path $script:PayloadDir -ChildPath 'Install-WslPython.ps1'
 $script:PlaybookPath = Join-Path -Path $script:PayloadDir -ChildPath 'ansible\wsl-python.yml'
 $script:TaskName = 'WslPythonSetup-Resume'
+# Folders that Option B created on the way to WslRoot (and WslRoot itself), one per line, so they can be undone.
+$script:CreatedFoldersPath = Join-Path -Path $script:StateDir -ChildPath 'created-folders.txt'
 # \z, not $: in .NET, $ also matches before a final line break, so 'tester`n' would pass.
 $script:UserNamePattern = '(?-i)^[a-z_][a-z0-9_-]{0,31}\z'
 $script:PythonPattern = '^3\.\d{1,2}\z'
 $script:DistroPattern = '^[A-Za-z0-9][A-Za-z0-9._-]*\z'
-$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:\p{Cc}]*\z'
+$script:WslRootPattern = '^[A-Za-z]:\\[^"*?<>|:%\p{Cc}]*\z'
 $script:GitNamePattern = '^[^{}%\p{Cc}]*\z'
 $script:GitEmailPattern = '^[^@\s{}%\p{Cc}]+@[^@\s{}%\p{Cc}]+\z'
 $script:GitForbiddenPattern = '[{}%\p{Cc}]'
@@ -181,9 +211,13 @@ $script:GitForbiddenPattern = '[{}%\p{Cc}]'
 $script:TrustedSids = @('S-1-5-18', 'S-1-5-32-544')
 # NT SERVICE\TrustedInstaller, which owns some Windows-made files.
 $script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+# CREATOR OWNER, which stands for whoever creates an entry inside a folder.
+$script:CreatorOwnerSid = 'S-1-3-0'
 # Rights that let someone change a folder or what's in it: write/append data,
 # write attributes, delete, change permissions, take ownership, GENERIC_ALL, GENERIC_WRITE.
 $script:WriteRightsMask = 0x500D0156
+# The playbook needs ansible-core 2.16 or later (Debian 12 ships 2.14, Debian 13 ships 2.19).
+$script:MinAnsibleCore = [version]'2.16'
 
 #region Output helpers
 
@@ -515,10 +549,18 @@ function Test-FolderLocked {
     <#
     .SYNOPSIS
         True when SYSTEM or Administrators own the folder and nobody else may change it.
+    .DESCRIPTION
+        With -AllowedSid, those accounts take the place of SYSTEM and Administrators, both as
+        owner and as accounts that may change the folder.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)] [string] $Path)
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [string[]] $AllowedSid = @()
+    )
+    $trusted = $script:TrustedSids
+    if ($AllowedSid.Count -gt 0) { $trusted = $AllowedSid }
     try {
         $acl = Get-Acl -LiteralPath $Path
         $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
@@ -528,10 +570,10 @@ function Test-FolderLocked {
         Write-Verbose -Message "Could not read the permissions of ${Path}: $_"
         return $false
     }
-    if ($null -eq $owner -or $script:TrustedSids -notcontains $owner.Value) { return $false }
+    if ($null -eq $owner -or $trusted -notcontains $owner.Value) { return $false }
     foreach ($rule in $rules) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-        if ($script:TrustedSids -contains $rule.IdentityReference.Value) { continue }
+        if ($trusted -contains $rule.IdentityReference.Value) { continue }
         if (([int]$rule.FileSystemRights -band $script:WriteRightsMask) -ne 0) { return $false }
     }
     return $true
@@ -784,16 +826,170 @@ function Reset-InheritedAcl {
     Set-Acl -LiteralPath $Item.FullName -AclObject $acl
 }
 
+function Get-AncestorPath {
+    <#
+    .SYNOPSIS
+        Returns the folders on the way to a full path such as D:\a\b\WSL, nearest first, without the drive root (D:\a\b, D:\a).
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)] [string] $Path)
+    $parts = @($Path -split '[\\/]' | Where-Object -FilterScript { $_ -ne '' })
+    $list = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    for ($i = $parts.Count - 2; $i -ge 1; $i--) {
+        $list.Add(($parts[0..$i] -join '\'))
+    }
+    return [string[]]$list.ToArray()
+}
+
+function Get-WslRootAncestorSid {
+    <#
+    .SYNOPSIS
+        Returns the accounts that may own or change a folder on the way to WslRoot: SYSTEM, Administrators, TrustedInstaller, CREATOR OWNER and you.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return [string[]](@($script:TrustedSids) + $script:TrustedInstallerSid + $script:CreatorOwnerSid + (Get-CurrentUserSid))
+}
+
+function Assert-WslRootAncestor {
+    <#
+    .SYNOPSIS
+        Throws when a folder on the way to WslRoot (below the drive root) is a link, or others can change it.
+    .DESCRIPTION
+        The scan and the permission reset under WslRoot open folders by path, so a folder on
+        the way that someone else could swap for a junction could send them outside the tree.
+        Every existing folder between the drive root and WslRoot must be a real folder, owned
+        by you, SYSTEM, Administrators or TrustedInstaller, that nobody else (CREATOR OWNER
+        aside) may change. Links are looked for on the whole way first. Folders that don't
+        exist yet are skipped: Protect-WslRoot creates them locked. The drive root itself is
+        allowed, so the default D:\WSL always passes this check.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Path)
+    $drive = $Path.Substring(0, [Math]::Min(2, $Path.Length))
+    $existing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($folder in (Get-AncestorPath -Path $Path)) {
+        $attributes = Get-PathAttribute -Path $folder
+        if ($null -eq $attributes) { continue }
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "WslRoot $Path is inside $folder, which is a link (junction or symbolic link), so the setup could end up working somewhere else. Use a WslRoot whose folders are all real folders, such as $drive\WSL."
+        }
+        if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+            throw "WslRoot $Path can't be inside $folder, which is a file. Choose another -WslRoot, such as $drive\WSL."
+        }
+        $existing.Add($folder)
+    }
+    if ($existing.Count -eq 0) { return }
+    $allowed = Get-WslRootAncestorSid
+    foreach ($folder in $existing) {
+        if (-not (Test-FolderLocked -Path $folder -AllowedSid $allowed)) {
+            $userSid = Get-CurrentUserSid
+            throw ("WslRoot $Path is inside $folder, which accounts other than you, SYSTEM and Administrators can change (or which another account owns), so they could swap the folders on the way to WslRoot for links. Nothing was changed. " +
+                "Easiest fix: use a folder directly on the drive, such as $drive\WSL. " +
+                "Or, if only you use $folder, lock it the way the setup locks WslRoot (other accounts lose access to everything in it) from an elevated Command Prompt: " +
+                "icacls `"$folder`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *${userSid}:(OI)(CI)F " +
+                "(keep that lock while WslRoot exists, because other accounts could rename an open $folder, and WslRoot with it; " +
+                "to undo it, first remove WslRoot: wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q `"$Path`", and only then run icacls `"$folder`" /inheritance:e, then icacls `"$folder`" /reset). " +
+                "If the setup still refuses it after you lock it, another account owns it or has its own entry on it: use $drive\WSL.")
+        }
+    }
+}
+
+function Assert-WslRootAncestorFolder {
+    <#
+    .SYNOPSIS
+        Throws when a folder on the way to WslRoot, found while the missing ones are created, is a link, a file or open to other accounts.
+    .DESCRIPTION
+        Assert-WslRootAncestor skips the folders that don't exist yet. Another account could create
+        one of them before Protect-WslRoot gets to it, so every folder on the way that exists at
+        that point gets the same checks again instead of being trusted.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Folder,
+        [Parameter(Mandatory)] [System.IO.FileAttributes] $Attributes
+    )
+    $problem = ''
+    if (($Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $problem = 'is now a link (junction or symbolic link)'
+    }
+    elseif (($Attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        $problem = 'is now a file'
+    }
+    elseif (-not (Test-FolderLocked -Path $Folder -AllowedSid (Get-WslRootAncestorSid))) {
+        $problem = 'can now be changed by accounts other than you, SYSTEM and Administrators, or another account owns it'
+    }
+    if ($problem -eq '') { return }
+    throw ("$Folder, on the way to WslRoot $Path, $problem. It was made or changed while the setup was creating the missing folders on the way, so the setup stops instead of using it. " +
+        "Find out who made it, then run Install-WslPython.cmd again. Folders the setup created before it are listed in $script:CreatedFoldersPath (the README section Clean up says how to undo them).")
+}
+
+function Test-InheritedAclCurrent {
+    <#
+    .SYNOPSIS
+        True when an entry under WslRoot already takes its permissions from WslRoot and grants nobody else anything.
+    .DESCRIPTION
+        False when inheritance is off, when an explicit entry names anyone except you, SYSTEM,
+        Administrators or WSL's virtual machine (S-1-5-83-*), or when an inherited entry names
+        anyone except you, SYSTEM and Administrators (left over from before WslRoot was locked).
+        Reset-InheritedAcl fixes all three.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)] [System.IO.FileSystemInfo] $Item)
+    $keep = @($script:TrustedSids) + (Get-CurrentUserSid)
+    $acl = Get-Acl -LiteralPath $Item.FullName
+    if ($acl.AreAccessRulesProtected) { return $false }
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        $sid = $rule.IdentityReference.Value
+        if ($keep -contains $sid) { continue }
+        if (-not $rule.IsInherited -and $sid -like 'S-1-5-83-*') { continue }
+        return $false
+    }
+    return $true
+}
+
+function Add-CreatedFolderRecord {
+    <#
+    .SYNOPSIS
+        Notes a folder that Option B created (time, tab, path) in created-folders.txt in the work folder, so it can be found and undone.
+    .DESCRIPTION
+        Does nothing when the work folder doesn't exist (tests). A note that can't be written is a warning,
+        not a reason to stop: the INFO line in the log names the folder too.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Path)
+    $folder = Split-Path -Path $script:CreatedFoldersPath -Parent
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+        Write-Verbose -Message "No work folder at $folder, so $Path is not noted."
+        return
+    }
+    $line = '{0}{1}{2}{3}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), "`t", $Path, "`r`n"
+    try {
+        [IO.File]::AppendAllText($script:CreatedFoldersPath, $line, (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
+    }
+    catch {
+        Write-StatusLine -Level WARN -Message "Could not note $Path in $($script:CreatedFoldersPath) ($($_.Exception.Message)); the log names it too."
+    }
+}
+
 function Protect-WslRoot {
     <#
     .SYNOPSIS
         Option B: creates WslRoot, or locks an existing one, to SYSTEM, Administrators and you.
     .DESCRIPTION
         Debian's disk, the swap file and crash dumps live there: other local users
-        must not read or replace them. An existing WslRoot is checked first, without
+        must not read or replace them. The folders on the way to WslRoot must not be
+        links or open to other accounts (Assert-WslRootAncestor); missing ones are
+        created locked like WslRoot. An existing WslRoot is checked first, without
         following links: a link anywhere inside it, or an entry owned by someone
-        else, stops the setup. Then WslRoot gets the protected permissions and every
-        entry inside inherits them again.
+        else, stops the setup. Then WslRoot gets the protected permissions, and every
+        entry inside that doesn't inherit them cleanly is reset. The entries are checked
+        on every run, also when WslRoot is already locked, so a run that stopped halfway
+        through the reset is finished by the next one.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $Path)
@@ -806,16 +1002,32 @@ function Protect-WslRoot {
     if ($full -eq ([string][IO.Path]::GetPathRoot($Path)).TrimEnd('\', '/')) {
         throw "WslRoot $Path is a drive root. Use a folder such as ${Path}WSL, so the setup doesn't change the permissions of the whole drive."
     }
+    Assert-WslRootAncestor -Path $full
     $attributes = Get-PathAttribute -Path $Path
     if ($null -eq $attributes) {
-        $parent = Split-Path -Path $Path -Parent
-        if ($null -eq (Get-PathAttribute -Path $parent)) {
-            $null = New-Item -ItemType Directory -Force -Path $parent
+        # Missing folders on the way are created top down, locked like WslRoot, and checked after each step.
+        $ancestors = @(Get-AncestorPath -Path $full)
+        for ($i = $ancestors.Count - 1; $i -ge 0; $i--) {
+            $folder = $ancestors[$i]
+            $existing = Get-PathAttribute -Path $folder
+            if ($null -ne $existing) {
+                # It may not have been there at the check above: checked again, never trusted as it is.
+                Assert-WslRootAncestorFolder -Path $full -Folder $folder -Attributes $existing
+                continue
+            }
+            New-LockedDirectory -Path $folder -Acl (Get-WslRootAcl)
+            $created = Get-PathAttribute -Path $folder
+            if ($null -eq $created -or ($created -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or -not (Test-WslRootLocked -Path $folder)) {
+                throw "$folder was created by someone else at the same moment. Run Install-WslPython.cmd again."
+            }
+            Add-CreatedFolderRecord -Path $folder
+            Write-StatusLine -Level INFO -Message "Created $folder on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in $script:CreatedFoldersPath. Keep that lock while WslRoot exists; give $folder its inherited permissions back only after removing WslRoot (wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q `"$full`"), as the README section Clean up says."
         }
         New-LockedDirectory -Path $Path -Acl (Get-WslRootAcl)
         if (-not (Test-WslRootLocked -Path $Path)) {
             throw "$Path was created by someone else at the same moment. Run Install-WslPython.cmd again."
         }
+        Add-CreatedFolderRecord -Path $Path
         Write-StatusLine -Level OK -Message "Created $Path; only you, SYSTEM and Administrators can open it."
         return
     }
@@ -824,19 +1036,33 @@ function Protect-WslRoot {
     }
     # Checks the whole tree (Debian and crashes included, if they exist) before anything changes.
     $entries = Get-WslRootEntry -Path $Path
-    if (Test-WslRootLocked -Path $Path) {
-        Write-StatusLine -Level OK -Message "$Path is open only to you, SYSTEM and Administrators."
-        return
-    }
+    $rootLocked = Test-WslRootLocked -Path $Path
+    $resetCount = 0
     try {
-        Set-Acl -LiteralPath $Path -AclObject (Get-WslRootAcl)
-        # Re-listed after the lock: from now on only you, SYSTEM and Administrators can add entries.
-        foreach ($entry in (Get-WslRootEntry -Path $Path)) { Reset-InheritedAcl -Item $entry }
+        if (-not $rootLocked) {
+            Set-Acl -LiteralPath $Path -AclObject (Get-WslRootAcl)
+            # Re-listed after the lock: from now on only you, SYSTEM and Administrators can add entries.
+            $entries = Get-WslRootEntry -Path $Path
+        }
+        foreach ($entry in $entries) {
+            if (Test-InheritedAclCurrent -Item $entry) { continue }
+            Reset-InheritedAcl -Item $entry
+            $resetCount++
+        }
     }
     catch {
         throw "Could not lock $Path ($($_.Exception.Message)). Fix its permissions, or choose another -WslRoot."
     }
-    Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing ${Path} and the {0} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $entries.Count)
+    # The path goes in as a format argument: a { or } in it (the path check allows them) would break the format string.
+    if (-not $rootLocked) {
+        Write-StatusLine -Level WARN -Message ("Changed the permissions of the existing {2} and reset {0} of the {1} entries in it: now only you, SYSTEM and Administrators can open them (other local users could read or replace Debian's disk before)." -f $resetCount, $entries.Count, $Path)
+    }
+    elseif ($resetCount -gt 0) {
+        Write-StatusLine -Level WARN -Message ("{2} was locked, but {0} of the {1} entries in it didn't take their permissions from it (an earlier run may have stopped halfway): reset them, so only you, SYSTEM and Administrators can open them." -f $resetCount, $entries.Count, $Path)
+    }
+    else {
+        Write-StatusLine -Level OK -Message "$Path is open only to you, SYSTEM and Administrators."
+    }
 }
 
 #endregion
@@ -957,9 +1183,27 @@ function Test-SetupSetting {
         throw "Git email '$($Settings.GitUserEmail)' doesn't look like an email address."
     }
     if ($Settings.Option -eq 'B' -and $Settings.WslRoot -notmatch $script:WslRootPattern) {
-        throw "WslRoot '$($Settings.WslRoot)' must be a full path such as D:\WSL."
+        throw "WslRoot '$($Settings.WslRoot)' must be a full path such as D:\WSL, without % (Command Prompt, where its clean-up commands run, expands %NAME%), control characters or any of `" * ? < > | : after the drive."
+    }
+    if ($Settings.Option -eq 'B' -and $Settings.WslRoot.Substring(0, 1) -ine $Settings.DevDriveLetter) {
+        $rootDrive = $Settings.WslRoot.Substring(0, 1).ToUpperInvariant()
+        $devDrive = ([string]$Settings.DevDriveLetter).ToUpperInvariant()
+        throw ("WslRoot '{0}' is on drive {1}:, but the Dev Drive is {2}:. Put WslRoot on the Dev Drive (such as {2}:\WSL), or give Dev Drive letter {1} if {1}: is your Dev Drive." -f $Settings.WslRoot, $rootDrive, $devDrive)
     }
     return $true
+}
+
+function Get-WslRootPattern {
+    <#
+    .SYNOPSIS
+        Returns the WslRoot pattern narrowed to one drive letter, for the interactive question.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [ValidatePattern('^[A-Za-z]\z')] [string] $DriveLetter)
+    $prefix = '^[A-Za-z]:'
+    if (-not $script:WslRootPattern.StartsWith($prefix)) { throw "WslRootPattern no longer starts with $prefix." }
+    return ('^[{0}{1}]:' -f $DriveLetter.ToUpperInvariant(), $DriveLetter.ToLowerInvariant()) + $script:WslRootPattern.Substring($prefix.Length)
 }
 
 function Resolve-SetupSetting {
@@ -998,6 +1242,8 @@ function Resolve-SetupSetting {
     elseif (-not $s.LinuxUserChosen) {
         $s.LinuxUser = Get-DefaultLinuxUser
     }
+    # ValidateSet takes -Option b, but the checks after this compare case-sensitively.
+    $s.Option = $s.Option.ToUpperInvariant()
     $s.DevDriveLetter = $s.DevDriveLetter.ToUpperInvariant()
 
     if ($Ask) {
@@ -1016,7 +1262,8 @@ function Resolve-SetupSetting {
             if (-not $Bound.ContainsKey('WslRoot')) {
                 $rootDefault = '{0}:\WSL' -f $s.DevDriveLetter
                 if ($s.WslRoot -ne '' -and $s.WslRoot -like ('{0}:*' -f $s.DevDriveLetter)) { $rootDefault = $s.WslRoot }
-                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern $script:WslRootPattern -Hint 'Type a full path such as D:\WSL.'
+                # Only paths on the Dev Drive pass, so another drive is asked again here instead of failing after the last question.
+                $s.WslRoot = Read-Choice -Prompt 'Folder for WSL files' -Default $rootDefault -Pattern (Get-WslRootPattern -DriveLetter $s.DevDriveLetter) -Hint ('Type a full path on the Dev Drive, such as {0}:\WSL (no %).' -f $s.DevDriveLetter)
             }
         }
         if (-not $Bound.ContainsKey('DistroName')) {
@@ -1101,7 +1348,7 @@ function Register-ResumeTask {
     [CmdletBinding()]
     param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $argument = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume' -f $script:PayloadScriptPath
+    $argument = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" -Resume -FromTask' -f $script:PayloadScriptPath
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argument
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
@@ -1122,6 +1369,52 @@ function Unregister-ResumeTask {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         Write-StatusLine -Level OK -Message "Removed scheduled task '$TaskName'."
     }
+}
+
+function Test-ResumeTaskRegistered {
+    <#
+    .SYNOPSIS
+        True when the resume task exists.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([ValidateNotNullOrEmpty()] [string] $TaskName = $script:TaskName)
+    return ($null -ne (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
+}
+
+function Remove-ResumeTaskOnEarlyExit {
+    <#
+    .SYNOPSIS
+        Removes the resume task when a resumed run stops before its main part, so the same failing run doesn't start at every sign-in.
+    .DESCRIPTION
+        The main part of a resumed run removes the task first thing, but the elevation and account
+        checks come before it. Returns a sentence saying that the task was removed, or '' when
+        nothing was removed: no -Resume, a dry run (which changes nothing), no task found, or the
+        removal failed. In a resumed run, the last two print a WARN line that says how to remove it
+        by hand: a window without administrator rights may not see the task at all.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [bool] $Resume,
+        [Parameter(Mandatory)] [bool] $DryRun
+    )
+    if (-not $Resume -or $DryRun) { return '' }
+    if (-not $PSCmdlet.ShouldProcess($script:TaskName, 'Remove the resume task')) { return '' }
+    $byHand = "Remove it from an elevated PowerShell: Unregister-ScheduledTask -TaskName {0} -Confirm:`$false" -f $script:TaskName
+    try {
+        if (-not (Test-ResumeTaskRegistered)) {
+            # Get-ScheduledTask can't tell a missing task from one this window may not read (no administrator rights).
+            Write-StatusLine -Level WARN -Message (("Found no scheduled task '{0}' to remove, but a window without administrator rights may not see it. If it exists, this run starts again at your next sign-in. " -f $script:TaskName) + $byHand)
+            return ''
+        }
+        Unregister-ResumeTask
+    }
+    catch {
+        Write-StatusLine -Level WARN -Message (("Could not remove the scheduled task '{0}' ({1}), so this run starts again at your next sign-in. " -f $script:TaskName, $_.Exception.Message) + $byHand)
+        return ''
+    }
+    return "The resume task was removed, so this run doesn't start again at your next sign-in. To retry, run Install-WslPython.cmd -Resume."
 }
 
 #endregion
@@ -1200,12 +1493,17 @@ function Install-WslPlatform {
         Step 1: installs WSL 2 if needed. Returns $true when a reboot is needed first.
     .DESCRIPTION
         On a resumed run (after the reboot) a reboot that is still needed is an error,
-        so the setup never loops through reboots.
+        so the setup never loops through reboots. -PlatformReady passes on what the caller's
+        own Test-WslPlatformReady found, so wsl --version (and its WARN line) runs once.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)] [bool] $IsResume)
-    if (-not (Test-WslPlatformReady)) {
+    param(
+        [Parameter(Mandatory)] [bool] $IsResume,
+        [bool] $PlatformReady
+    )
+    if (-not $PSBoundParameters.ContainsKey('PlatformReady')) { $PlatformReady = Test-WslPlatformReady }
+    if (-not $PlatformReady) {
         Write-StatusLine -Level INFO -Message 'WSL 2 is not ready yet. Installing it (no distribution yet).'
         $install = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--install', '--no-distribution') -AllowFailure
         # 3010 = success, reboot required.
@@ -1338,11 +1636,12 @@ function Update-WslConfigFile {
 
     $wanted = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $wanted.Add(@('wsl2', 'guiApplications', 'false'))
+    # No [general] distributionInstallPath: it would move every future distro, and Install-Distro
+    # already passes --location for this one.
     if ($Settings.Option -eq 'B') {
         $root = $Settings.WslRoot
         $wanted.Add(@('wsl2', 'swapFile', ((Join-Path -Path $root -ChildPath 'swap.vhdx').Replace('\', '\\'))))
         $wanted.Add(@('wsl2', 'crashDumpFolder', ((Join-Path -Path $root -ChildPath 'crashes').Replace('\', '\\'))))
-        $wanted.Add(@('general', 'distributionInstallPath', $root.Replace('\', '\\')))
     }
     $changed = $false
     foreach ($item in $wanted) {
@@ -1366,9 +1665,17 @@ function Update-WslConfigFile {
 
     $running = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--list', '--running', '--quiet') -CaptureOutput -AllowFailure
     $runningNames = @($running.Output | Where-Object -FilterScript { $_.Trim() -ne '' })
-    if ($running.ExitCode -eq 0 -and $runningNames.Count -gt 0) {
+    if ($running.ExitCode -ne 0) {
+        Write-StatusLine -Level WARN -Message ('Could not list the running WSL distros (exit code {0}); shutting WSL down anyway so the new settings apply. Open WSL shells and VS Code windows connected to WSL may close.' -f $running.ExitCode)
+    }
+    elseif ($runningNames.Count -gt 0) {
         Write-StatusLine -Level WARN -Message 'WSL is running; shutting it down so the new settings apply. Open WSL shells and VS Code windows connected to WSL will close.'
-        $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--shutdown')
+    }
+    # Shut down even when no distro runs: the WSL 2 VM stays up for a while after its last distro stops,
+    # and a distro started in it would miss the new settings.
+    $shutdown = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--shutdown') -AllowFailure
+    if ($shutdown.ExitCode -ne 0) {
+        Write-StatusLine -Level WARN -Message ('wsl --shutdown failed (exit code {0}), so the new settings may not apply yet. If {1} later lacks them, run wsl --shutdown yourself, then start {1} again.' -f $shutdown.ExitCode, $Settings.DistroName)
     }
 }
 
@@ -1376,10 +1683,13 @@ function Install-Distro {
     <#
     .SYNOPSIS
         Step 5: installs the distribution (on the Dev Drive for Option B) and makes sure it runs on WSL 2.
+        Returns $true when this run installed it, $false when it was already there.
     #>
     [CmdletBinding()]
+    [OutputType([bool])]
     param([Parameter(Mandatory)] [pscustomobject] $Settings)
     $name = $Settings.DistroName
+    $installed = $false
     if (Test-DistroInstalled -Name $name) {
         Write-StatusLine -Level OK -Message "$name is already installed; keeping it."
         if ($Settings.Option -eq 'B') {
@@ -1403,6 +1713,7 @@ function Install-Distro {
                 'and create your Linux user when it asks. Then run Install-WslPython.cmd again (give the same Linux user name).')
         }
         Write-StatusLine -Level OK -Message "$name is installed."
+        $installed = $true
     }
 
     $verbose = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--list', '--verbose') -CaptureOutput
@@ -1419,6 +1730,155 @@ function Install-Distro {
         $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList @('--set-version', $name, '2')
         Write-StatusLine -Level OK -Message "$name now runs on WSL 2."
     }
+    return $installed
+}
+
+function Get-OsReleaseValue {
+    <#
+    .SYNOPSIS
+        Parses the lines of /etc/os-release into a hashtable (ID, VERSION_ID, PRETTY_NAME, ...), quotes removed.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([AllowEmptyCollection()] [AllowNull()] [string[]] $Line)
+    $values = @{}
+    foreach ($item in @($Line)) {
+        if ([string]$item -match '^\s*([A-Z0-9_]+)=(.*?)\s*$') {
+            $key = $Matches[1]
+            $value = $Matches[2]
+            if ($value -match '^"(.*)"$' -or $value -match "^'(.*)'$") { $value = $Matches[1] }
+            $values[$key] = $value
+        }
+    }
+    return $values
+}
+
+function Get-AptAnsibleCoreVersion {
+    <#
+    .SYNOPSIS
+        Reads the ansible-core version apt would install (major.minor) from 'apt-cache policy ansible-core', or $null.
+    .DESCRIPTION
+        Takes the candidate, else the installed version; ignores an epoch and the Debian revision.
+        $null when apt knows no version (no package lists yet, or no such package).
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param([AllowEmptyCollection()] [AllowNull()] [string[]] $Line)
+    foreach ($label in @('Candidate', 'Installed')) {
+        foreach ($item in @($Line)) {
+            if ([string]$item -match ('^\s*{0}:\s*(?:\d+:)?(\d+)\.(\d+)' -f $label)) {
+                return [version]('{0}.{1}' -f $Matches[1], $Matches[2])
+            }
+        }
+    }
+    return $null
+}
+
+function Assert-DistroAnsibleCore {
+    <#
+    .SYNOPSIS
+        Stops the setup when the distro's apt would install an ansible-core older than the playbook needs.
+    .DESCRIPTION
+        Runs before anything is changed for an existing distro (and right after a new one is
+        installed), so Debian 12 is turned away before .wslconfig, the packages, the Linux
+        user or the password prompt. It asks apt which ansible-core it would install; when
+        apt has no package lists yet, it falls back to the Debian release in /etc/os-release.
+        Only reads: nothing inside the distro is changed.
+
+        When the distro doesn't start (reading /etc/os-release fails), the check before the WSL
+        platform step (-DeferStartFailure) returns $false instead of stopping, so the check after
+        wsl --update, which may fix the start, decides; any other check stops with the exit code.
+        -InstalledByThisRun adds the command that undoes the install to a refusal of a distro other
+        than Debian. Returns $true when the distro was checked.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Settings,
+        [switch] $DeferStartFailure,
+        [switch] $InstalledByThisRun
+    )
+    $distro = $Settings.DistroName
+    $undo = ''
+    if ($InstalledByThisRun) {
+        $undo = ' The setup installed {0} in this run; to undo that, run wsl --unregister {0}, which deletes {0} and every file in it.' -f $distro
+    }
+    $release = Invoke-DistroCommand -Distro $distro -User 'root' -Command @('cat', '/etc/os-release') -CaptureOutput -AllowFailure
+    if ($release.ExitCode -ne 0) {
+        if ($DeferStartFailure) {
+            Write-StatusLine -Level WARN -Message ('Could not start {0} (exit code {1}) to check its ansible-core; checking it again after the WSL update.' -f $distro, $release.ExitCode)
+            return $false
+        }
+        throw ('Could not start {0} (exit code {1}), so the setup can''t check which ansible-core it offers and stops here, before it installs packages or creates your Linux user. ' +
+            'Run wsl -d {0} yourself to see the error, fix it, then run Install-WslPython.cmd again.{2}') -f $distro, $release.ExitCode, $undo
+    }
+    $os = Get-OsReleaseValue -Line @($release.Output)
+    $name = [string]$os['PRETTY_NAME']
+    if ($name -eq '') { $name = $distro }
+    $policy = Invoke-DistroCommand -Distro $distro -User 'root' -Command @('env', 'LC_ALL=C', 'apt-cache', 'policy', 'ansible-core') -CaptureOutput -AllowFailure
+    $version = $null
+    if ($policy.ExitCode -eq 0) { $version = Get-AptAnsibleCoreVersion -Line @($policy.Output) }
+
+    if ([string]$os['ID'] -eq 'debian') {
+        $fix = ('Use Debian 13 (trixie): upgrade {0} to trixie, or back it up (wsl --export {0} <file>.tar), remove it (wsl --unregister {0}, which deletes everything in it) ' +
+            'and let the setup install Debian 13. Then run Install-WslPython.cmd again.') -f $distro
+    }
+    else {
+        $fix = 'Use Debian 13 (trixie) instead: run Install-WslPython.cmd -DistroName Debian, and the setup installs it.' + $undo
+    }
+    $required = '{0}.{1}' -f $script:MinAnsibleCore.Major, $script:MinAnsibleCore.Minor
+    if ($null -ne $version) {
+        if ($version -ge $script:MinAnsibleCore) {
+            Write-StatusLine -Level OK -Message ('{0} ({1}) offers ansible-core {2}.{3}; the playbook needs {4} or later.' -f $distro, $name, $version.Major, $version.Minor, $required)
+            return $true
+        }
+        throw ('{0} is {1}, whose apt offers ansible-core {2}.{3}, but the playbook needs {4} or later, so the setup stops here, before it installs packages or creates your Linux user. {5}' -f
+            $distro, $name, $version.Major, $version.Minor, $required, $fix)
+    }
+    if ([string]$os['ID'] -ne 'debian') {
+        # Only Debian's release says which ansible-core it ships; any other distro could carry an older one
+        # (Ubuntu 22.04 has 2.12) and would fail in the playbook, after packages and the Linux user changed.
+        throw ('{0} is {1}, and its apt names no ansible-core version (no package lists yet, or no such package), so the setup can''t tell whether it offers {2} or later and stops here, before it installs packages or creates your Linux user. ' +
+            'If {0} does offer it, run sudo apt update in {0}, then run Install-WslPython.cmd again. Otherwise: {3}') -f $distro, $name, $required, $fix
+    }
+    $debianMajor = 0
+    if ([int]::TryParse([string]$os['VERSION_ID'], [ref]$debianMajor) -and $debianMajor -lt 13) {
+        throw ('{0} is {1}, whose ansible-core is older than the {2} the playbook needs, so the setup stops here, before it installs packages or creates your Linux user. {3}' -f
+            $distro, $name, $required, $fix)
+    }
+    # Debian 13 or later, or testing/sid (no VERSION_ID): all ship ansible-core 2.16 or later.
+    Write-StatusLine -Level INFO -Message ("Could not tell which ansible-core apt will install in {0} ({1}); the playbook checks that it is {2} or later." -f $distro, $name, $required)
+    return $true
+}
+
+function Assert-NewDistroSupported {
+    <#
+    .SYNOPSIS
+        Stops the setup, before it changes anything, when it would have to install a distro other than Debian.
+    .DESCRIPTION
+        The setup only installs Debian (Debian 13, trixie, is the supported target). A distro other
+        than Debian that is already installed is checked later by Assert-DistroAnsibleCore. One that
+        isn't would otherwise get the Dev Drive lock, the .wslconfig change, a WSL shutdown and the
+        install before that check could refuse it. Before WSL 2 is ready (-PlatformReady $false) the
+        installed distros can't be listed, so any name other than Debian is refused then too.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Settings,
+        [Parameter(Mandatory)] [bool] $Installed,
+        [Parameter(Mandatory)] [bool] $PlatformReady
+    )
+    $distro = [string]$Settings.DistroName
+    if ($Installed -or $distro -eq 'Debian') { return }
+    $state = "isn't installed"
+    $next = 'Run'
+    if (-not $PlatformReady) {
+        # An old inbox WSL, where wsl --version fails, lands here too, so the distro may well be installed.
+        $state = "can't be checked, because WSL 2 isn't ready to list the installed distros"
+        $next = ('If {0} is already installed, run wsl --update, then run the setup again. Otherwise, run' -f $distro)
+    }
+    throw ('-DistroName {0} {1}, and the setup only installs Debian (Debian 13, trixie, is the supported target), so it stops here, before it changes WSL, .wslconfig or the Dev Drive. ' +
+        '{2} Install-WslPython.cmd -DistroName Debian instead. To use {0} anyway, install it yourself once WSL 2 works, then run the setup again: it checks whether {0} offers a new enough ansible-core.') -f $distro, $state, $next
 }
 
 function Install-BootstrapPackage {
@@ -1564,7 +2024,8 @@ function Write-PlaybookVar {
 function Invoke-Playbook {
     <#
     .SYNOPSIS
-        Step 8: writes vars.yml and runs the locked copy of ansible\wsl-python.yml inside the distro as root.
+        Step 8: writes vars.yml and runs the locked copy of ansible\wsl-python.yml inside the distro as root,
+        with apt's /usr/bin/ansible-playbook.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [pscustomobject] $Settings)
@@ -1581,9 +2042,10 @@ function Invoke-Playbook {
 
     Write-StatusLine -Level INFO -Message 'Running the Ansible playbook inside the distro. The first run downloads uv, Python, ruff and ty.'
     # No colour at all (so no dark blue or grey), and no warnings about the implicit localhost.
+    # apt's copy by full path, the one whose version Assert-DistroAnsibleCore checked, never another one earlier on PATH.
     $playArgs = @('-d', $distro, '-u', 'root', '--cd', '/', '--exec', 'env',
         'ANSIBLE_NOCOLOR=1', 'ANSIBLE_LOCALHOST_WARNING=False', 'ANSIBLE_INVENTORY_UNPARSED_WARNING=False', 'ANSIBLE_PIPELINING=1',
-        'ansible-playbook', $linuxPaths[0], '-e', ('@' + $linuxPaths[1]))
+        '/usr/bin/ansible-playbook', $linuxPaths[0], '-e', ('@' + $linuxPaths[1]))
     $null = Invoke-Native -FilePath 'wsl.exe' -ArgumentList $playArgs
     Write-StatusLine -Level OK -Message 'Playbook finished.'
 }
@@ -1666,6 +2128,267 @@ function Test-Administrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-WtsSessionString {
+    <#
+    .SYNOPSIS
+        Reads one text value of a Windows session from the Remote Desktop Services API (WTSQuerySessionInformation).
+    .DESCRIPTION
+        InfoClass 5 is WTSUserName, 7 is WTSDomainName. Returns '' when the session has no such
+        value (session 0 has no user). Throws when the API call fails or can't be loaded.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)] [int] $SessionId,
+        [Parameter(Mandatory)] [ValidateSet(5, 7)] [int] $InfoClass
+    )
+    if (-not ('WslPythonSetup.WtsSession' -as [type])) {
+        # C# 5 syntax, so Windows PowerShell 5.1's compiler takes it too.
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace WslPythonSetup
+{
+    public static class WtsSession
+    {
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytesReturned);
+
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr memory);
+
+        public static string Query(int sessionId, int infoClass)
+        {
+            IntPtr buffer;
+            int bytesReturned;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, infoClass, out buffer, out bytesReturned))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            try
+            {
+                return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            }
+            finally
+            {
+                WTSFreeMemory(buffer);
+            }
+        }
+    }
+}
+'@
+    }
+    return [string][WslPythonSetup.WtsSession]::Query($SessionId, $InfoClass)
+}
+
+function ConvertTo-AccountSid {
+    <#
+    .SYNOPSIS
+        Returns the SID of an account given as DOMAIN\name. Throws when Windows can't translate it.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Account)
+    $identity = New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $Account
+    return $identity.Translate([System.Security.Principal.SecurityIdentifier]).Value
+}
+
+function Get-SessionSignedInSid {
+    <#
+    .SYNOPSIS
+        Returns the SID of the user signed in to this process's Windows session, or '' when the session has no user.
+    .DESCRIPTION
+        Windows records the user of each session when they sign in, before the desktop starts,
+        and this doesn't depend on any process. With over-the-shoulder elevation the elevated
+        window runs as the approving administrator, but the session still belongs to the user
+        who signed in. Throws when the name can't be read or translated to a SID.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $name = Get-WtsSessionString -SessionId $sessionId -InfoClass 5
+    if ($name -eq '') { return '' }
+    $domain = Get-WtsSessionString -SessionId $sessionId -InfoClass 7
+    $account = $name
+    if ($domain -ne '') { $account = '{0}\{1}' -f $domain, $name }
+    return (ConvertTo-AccountSid -Account $account)
+}
+
+function Get-SessionShellProcess {
+    <#
+    .SYNOPSIS
+        Lists the desktop shells (explorer.exe) running in a Windows session. Throws when the list can't be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory)] [int] $SessionId)
+    $filter = "Name = 'explorer.exe' AND SessionId = {0}" -f $SessionId
+    return @(Get-CimInstance -ClassName 'Win32_Process' -Filter $filter -ErrorAction Stop)
+}
+
+function Get-ProcessOwnerSid {
+    <#
+    .SYNOPSIS
+        Returns the owner SID of a Win32_Process instance, or '' when it can't be read.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [object] $Process)
+    try {
+        $owner = Invoke-CimMethod -InputObject $Process -MethodName 'GetOwnerSid' -ErrorAction Stop
+    }
+    catch {
+        Write-Verbose -Message "Could not read the owner of a desktop shell: $_"
+        return ''
+    }
+    # ReturnValue first: a failed call may carry no Sid at all.
+    if ($null -eq $owner -or $null -eq $owner.PSObject.Properties['ReturnValue'] -or $owner.ReturnValue -ne 0) { return '' }
+    if ($null -eq $owner.PSObject.Properties['Sid']) { return '' }
+    return [string]$owner.Sid
+}
+
+function Get-SessionShellOwner {
+    <#
+    .SYNOPSIS
+        Counts the desktop shells (explorer.exe) in this process's session and returns the owners it could read.
+    .DESCRIPTION
+        Returns ShellCount (every shell found, also those whose owner couldn't be read),
+        OwnerCount (the shells whose owner could be read) and Sids (each owner once).
+        ShellCount 0 means the session has no desktop (a CI runner or a service). Throws when
+        the shells can't be listed at all.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+    $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $shells = @(Get-SessionShellProcess -SessionId $sessionId)
+    $sids = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $ownerCount = 0
+    foreach ($shell in $shells) {
+        $sid = Get-ProcessOwnerSid -Process $shell
+        if ($sid -eq '') { continue }
+        $ownerCount++
+        if (-not $sids.Contains($sid)) { $sids.Add($sid) }
+    }
+    return [pscustomobject]@{
+        ShellCount = $shells.Count
+        OwnerCount = $ownerCount
+        Sids       = [string[]]$sids.ToArray()
+    }
+}
+
+function ConvertTo-AccountName {
+    <#
+    .SYNOPSIS
+        Returns DOMAIN\name for a SID, or the SID itself when it can't be translated.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)] [string] $Sid)
+    try {
+        $identity = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $Sid
+        return $identity.Translate([System.Security.Principal.NTAccount]).Value
+    }
+    catch {
+        return $Sid
+    }
+}
+
+function Assert-SessionUser {
+    <#
+    .SYNOPSIS
+        Throws when this elevated run belongs to another account than the one signed in to this session, or when that can't be checked.
+    .DESCRIPTION
+        With over-the-shoulder elevation a standard user approves the administrator prompt
+        with another account, and the run would set up WSL, .wslconfig and the resume task
+        for that account instead. The run's account is compared with the user Windows
+        records for this session (Get-SessionSignedInSid). When that can't be read, or the
+        session has no user, the owners of this session's desktop shells are compared
+        instead: every shell's owner must be readable, and all must be the same account.
+        The run is let through without a comparison only when Windows confirmed that the
+        session has no user and no desktop shell was found (a CI runner or a service).
+        A failed lookup with no desktop shell, a shell whose owner can't be read, shells of
+        more than one account, or shells that can't be listed stop the run: the check fails closed.
+    #>
+    [CmdletBinding()]
+    param()
+    # The caller adds whether anything was changed (a resumed run removes its task here too).
+    $nextStep = 'Sign in to Windows with the account you want WSL for (it must be an administrator), then run Install-WslPython.cmd again.'
+    $unverified = "so the setup can't rule out that the administrator prompt was approved with another account. "
+    $current = Get-CurrentUserSid
+    $signedIn = ''
+    $lookupError = ''
+    try {
+        $signedIn = [string](Get-SessionSignedInSid)
+    }
+    catch {
+        $lookupError = $_.Exception.Message
+        if ($lookupError -eq '') { $lookupError = 'unknown error' }
+        Write-Verbose -Message "Could not read the session's user, so the desktop shells are checked instead: $lookupError"
+    }
+    $candidates = [string[]]@()
+    if ($lookupError -eq '' -and $signedIn -ne '') {
+        $candidates = [string[]]@($signedIn)
+    }
+    else {
+        try {
+            $shells = Get-SessionShellOwner
+        }
+        catch {
+            throw ("Could not tell who is signed in to this desktop ($($_.Exception.Message)), " + $unverified + $nextStep)
+        }
+        if ($shells.ShellCount -eq 0) {
+            if ($lookupError -ne '') {
+                # A signed-in session can run without explorer.exe, so no shell proves nothing here.
+                throw ("Could not read who is signed in to this session ($lookupError), and found no desktop shell to compare with instead, " + $unverified + $nextStep)
+            }
+            Write-Verbose -Message 'Windows reports no user for this session, and it has no desktop shell, so there is nobody to compare with.'
+            return
+        }
+        if ($shells.OwnerCount -ne $shells.ShellCount) {
+            $unread = $shells.ShellCount - $shells.OwnerCount
+            $which = 'them'
+            if ($shells.OwnerCount -gt 0) { $which = '{0} of them' -f $unread }
+            throw (("Found {0} desktop shell(s) in this session but could not read who owns {1}, " -f $shells.ShellCount, $which) + $unverified + $nextStep)
+        }
+        if ($shells.Sids.Count -ne 1) {
+            $owners = @($shells.Sids | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
+            throw ("Found desktop shells of more than one account in this session ($owners) and can't tell which of them is signed in, " + $unverified + $nextStep)
+        }
+        $candidates = [string[]]$shells.Sids
+    }
+    if ($candidates -contains $current) { return }
+    $signedInNames = @($candidates | ForEach-Object -Process { ConvertTo-AccountName -Sid $_ }) -join ', '
+    $elevated = ConvertTo-AccountName -Sid $current
+    throw ("This window runs as $elevated, but $signedInNames is signed in to this desktop: the administrator prompt was approved with another account. " +
+        "The setup would install WSL, change .wslconfig and register the resume task for $elevated, not for $signedInNames. " +
+        $nextStep)
+}
+
+function Wait-ResumeWindow {
+    <#
+    .SYNOPSIS
+        In a run started by the resume task (-FromTask), waits for Enter before the script exits, so its window can be read.
+    .DESCRIPTION
+        The resume task starts powershell.exe -NoExit -File, but exit ends that process
+        anyway, and the window would close on success and on failure alike. A run started
+        by hand, Install-WslPython.cmd -Resume included, doesn't wait: the launcher pauses itself.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [bool] $FromTask)
+    if (-not $FromTask) { return }
+    Write-Host ''
+    try {
+        $null = Read-Host -Prompt 'Press Enter to close this window'
+    }
+    catch {
+        Write-Verbose -Message "Could not wait for Enter: $_"
+    }
+}
+
 function Invoke-Setup {
     <#
     .SYNOPSIS
@@ -1678,7 +2401,23 @@ function Invoke-Setup {
     )
     $total = 9
     Write-Step "[1/$total] WSL platform"
-    if (Install-WslPlatform -IsResume $IsResume) {
+    # An existing distro is checked before anything changes: before wsl --update (which can close open
+    # WSL windows) when WSL is ready, else right after WSL is installed. A new one right after step 4 installs it.
+    # A distro that doesn't start before wsl --update is checked again after it, which may have fixed the start.
+    $ansibleChecked = $false
+    $platformReady = [bool](Test-WslPlatformReady)
+    # Before WSL is ready no distro can be listed, so only Debian, which the setup installs itself, goes on then.
+    $distroInstalled = $platformReady -and [bool](Test-DistroInstalled -Name $Settings.DistroName)
+    Assert-NewDistroSupported -Settings $Settings -Installed $distroInstalled -PlatformReady $platformReady
+    if ($distroInstalled) {
+        $ansibleChecked = [bool](Assert-DistroAnsibleCore -Settings $Settings -DeferStartFailure)
+    }
+    $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume -PlatformReady $platformReady
+    if (-not $platformNeedsReboot -and -not $ansibleChecked -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+        $null = Assert-DistroAnsibleCore -Settings $Settings
+        $ansibleChecked = $true
+    }
+    if ($platformNeedsReboot) {
         Write-Step "[2/$total] Resume after reboot"
         Register-ResumeTask
         Write-Host ''
@@ -1712,7 +2451,8 @@ function Invoke-Setup {
     Update-WslConfigFile -Settings $Settings
 
     Write-Step "[4/$total] $($Settings.DistroName)"
-    Install-Distro -Settings $Settings
+    $distroIsNew = [bool](Install-Distro -Settings $Settings)
+    if (-not $ansibleChecked) { $null = Assert-DistroAnsibleCore -Settings $Settings -InstalledByThisRun:$distroIsNew }
 
     Write-Step "[5/$total] Bootstrap packages (as root)"
     Install-BootstrapPackage -Settings $Settings
@@ -1724,7 +2464,9 @@ function Invoke-Setup {
     Invoke-Playbook -Settings $Settings
 
     Write-Step "[8/$total] Default user"
-    $null = Test-DefaultUser -Settings $Settings
+    if (-not (Test-DefaultUser -Settings $Settings)) {
+        throw ("{0} still doesn't start as '{1}', so the setup isn't finished. Apply the fix above, then run Install-WslPython.cmd again." -f $Settings.DistroName, $Settings.LinuxUser)
+    }
 
     Write-Step "[9/$total] Finish"
     Unregister-ResumeTask
@@ -1740,6 +2482,24 @@ if ($script:ImportOnly) {
 
 if (-not (Test-Administrator)) {
     Write-StatusLine -Level ERROR -Message 'Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.'
+    # A resumed run that stops here never reaches the removal below, so the task would start it at every sign-in.
+    $taskNote = Remove-ResumeTaskOnEarlyExit -Resume $Resume.IsPresent -DryRun $DryRun.IsPresent
+    if ($taskNote -ne '') { Write-StatusLine -Level INFO -Message $taskNote }
+    Wait-ResumeWindow -FromTask $FromTask.IsPresent
+    exit 1
+}
+
+# Read-only, so a dry run makes it too: it refuses what the real run would refuse.
+try {
+    Assert-SessionUser
+}
+catch {
+    $message = $_.Exception.Message
+    $taskNote = Remove-ResumeTaskOnEarlyExit -Resume $Resume.IsPresent -DryRun $DryRun.IsPresent
+    if ($taskNote -eq '') { $message += ' Nothing was changed.' }
+    else { $message += ' Nothing else was changed. ' + $taskNote }
+    Write-StatusLine -Level ERROR -Message $message
+    Wait-ResumeWindow -FromTask $FromTask.IsPresent
     exit 1
 }
 
@@ -1862,6 +2622,7 @@ finally {
     }
     if ($transcribing) { $null = Stop-Transcript }
 }
+Wait-ResumeWindow -FromTask $FromTask.IsPresent
 exit $exitCode
 
 #endregion

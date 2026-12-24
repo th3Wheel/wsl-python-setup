@@ -5,10 +5,11 @@
 # Linux user: base packages, ~/code, uv (through pipx), ruff and ty as uv tools,
 # uv-managed CPython, bash completion and, optionally, a git identity.
 #
-# Run it as root inside the distro (Install-WslPython.ps1 does this for you):
-#   ANSIBLE_PIPELINING=1 ansible-playbook wsl-python.yml -e @vars.yml
+# Run it as root inside the distro with apt's ansible-playbook
+# (Install-WslPython.ps1 does this for you):
+#   ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook wsl-python.yml -e @vars.yml
 # or, as your own user:
-#   sudo ansible-playbook wsl-python.yml -e target_user=yourname
+#   sudo /usr/bin/ansible-playbook wsl-python.yml -e target_user=yourname
 #
 # In a vars file, tag git_user_name and git_user_email with !unsafe (see
 # vars.example.yml) so Ansible never treats them as templates.
@@ -63,12 +64,26 @@
         that:
           - target_user is defined
           - target_user | length > 0
+          - python_versions is sequence
+          - python_versions is not string
+          - python_versions is not mapping
           - python_versions | length > 0
+          # Strings only: YAML reads an unquoted 3.14 as a number (and 3.10 as
+          # 3.1), which the check after the install would never match.
+          - python_versions | reject('string') | list | length == 0
+          - python_default is string
+          # X.Y only, as Install-WslPython.ps1 checks: uv reports X.Y, so 3.14.2
+          # would install and then fail the version check after it.
+          - python_versions | reject('match', '^3\\.\\d{1,2}\\Z') | list | length == 0
+          - python_default is match('^3\\.\\d{1,2}\\Z')
           - python_default in python_versions
         fail_msg: >-
           target_user must be set (for example -e target_user=yourname),
-          python_versions must not be empty, and python_default must be one of
-          python_versions.
+          python_versions must be a list that isn't empty, every item of
+          python_versions and python_default must be a Python version in X.Y
+          form, such as 3.14 (not 3.14.2), written in quotes ('3.14', or
+          "3.14" in JSON) because YAML reads an unquoted 3.14 as a number and
+          3.10 as 3.1, and python_default must be one of python_versions.
         quiet: true
 
     # Defence in depth only: this check does not prevent template injection.
@@ -187,6 +202,45 @@
           changed_when: >-
             'Installed' in (uv_python_default.stdout + uv_python_default.stderr)
 
+        # uv leaves a python or python3 that it didn't make in ~/.local/bin, warns, and
+        # still exits 0. Its --force would delete that file, so it is never used here:
+        # the run stops instead and names the files to move aside.
+        - name: Ask python and python3 in ~/.local/bin for their version
+          ansible.builtin.command:
+            argv:
+              - "{{ user_home }}/.local/bin/{{ item }}"
+              - -c
+              - "import sys; print('%d.%d' % sys.version_info[:2])"
+          loop: [python, python3]
+          register: python_on_path
+          changed_when: false
+          failed_when: false
+
+        - name: Check that python and python3 in ~/.local/bin are the default version
+          ansible.builtin.assert:
+            that:
+              - python_wrong | length == 0
+            fail_msg: >-
+              {{ python_wrong | map('regex_replace', '^', user_home ~ '/.local/bin/') | join(' and ') }}
+              did not report Python {{ python_default }}: uv does not replace a
+              python or python3 that it didn't make, and the setup never deletes
+              your files. Move each such file aside (for example with
+              mv FILE FILE.old), then run the setup again. To undo, move it back.
+            quiet: true
+          vars:
+            python_wrong: >-
+              {{
+                python_on_path.results
+                | rejectattr('rc', 'equalto', 0)
+                | map(attribute='item')
+                | list
+                + python_on_path.results
+                | selectattr('rc', 'equalto', 0)
+                | rejectattr('stdout', 'equalto', python_default)
+                | map(attribute='item')
+                | list
+              }}
+
         - name: Put ~/.local/bin first on PATH and turn on uv completion
           ansible.builtin.blockinfile:
             path: "{{ user_home }}/.bashrc"
@@ -208,9 +262,12 @@
               command -v uv >/dev/null 2>&1 && eval "$(uv generate-shell-completion bash)"
               command -v uvx >/dev/null 2>&1 && eval "$(uvx --generate-shell-completion bash)"
 
+        # !unsafe stops templating, not the command module's $VAR expansion,
+        # so both git tasks turn that off to keep a name such as 'Dev $HOME' as typed.
         - name: Read the current git identity
           ansible.builtin.command:
             argv: [git, config, --global, --get, "{{ item.key }}"]
+            expand_argument_vars: false
           loop: "{{ git_identity }}"
           loop_control:
             label: "{{ item.key }}"
@@ -221,6 +278,7 @@
         - name: Set the git identity
           ansible.builtin.command:
             argv: [git, config, --global, "{{ item.item.key }}", "{{ item.item.value }}"]
+            expand_argument_vars: false
           loop: "{{ git_current.results }}"
           loop_control:
             label: "{{ item.item.key }}"

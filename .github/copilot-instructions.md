@@ -27,6 +27,7 @@ Only the commands in TESTING.md, "Run the safe checks on your PC": the parse che
 - New behaviour gets a Pester test: `Unit` for logic (mock side effects, write only to `TestDrive`), `WindowsIntegration` for real ACLs or tasks (under `RUNNER_TEMP` only, cleaned up in `AfterAll`).
 - Bash: `set -euo pipefail`, shellcheck-clean.
 - Python: uv for environments and dependencies, ruff for lint and format, ty for type checks. No pip, venv or poetry commands.
+  - One CI-only exception: `.github/workflows/ci.yml` installs uv itself with `pip install --require-hashes -r .github/requirements/uv.txt` in a throwaway venv, so uv comes from PyPI checked against pinned hashes. Don't copy that anywhere else.
 - No secrets, real host names, MAC addresses, personal names or emails in code, tests or docs; use placeholders such as `tester` and `example.invalid`.
 
 ## Commits

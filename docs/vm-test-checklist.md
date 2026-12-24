@@ -37,6 +37,7 @@ Start from the `clean` snapshot.
 - [ ] The summary shows exactly those choices, Python `3.14, 3.15`, default `3.14`, Linux user `tester`. Answer `Y` to `Continue?`.
 - [ ] It installs WSL and asks `Reboot now? [Y/n]`. Before answering, in an **elevated** PowerShell: `Get-ScheduledTask -TaskName WslPythonSetup-Resume` lists the task. Answer `Y`.
 - [ ] **Reboot and auto resume**: after signing in, a PowerShell window opens by itself and carries on without asking the questions again.
+- [ ] **Resumed window stays open**: when the resumed run ends (the `Done` block), the window shows `Press Enter to close this window` and stays open until you press Enter. If it stops with an `ERROR` line instead, the window waits for Enter the same way.
 - [ ] **Nested virtualization works**: the resumed run installs and starts Debian without error. The sign that nested virtualization isn't reaching the guest is that step failing with `0x80370102` (or a message to enable virtualization in the BIOS). `wsl --status` in a separate normal PowerShell window (leave the resumed run alone) is a quick first look, but it mostly reads settings and can show `Default Version: 2` even when WSL 2 can't start, so it isn't proof. On `0x80370102`: stop, check section 1 on the Proxmox host (CPU type `host`, `nested` = `Y`/`1`) and start again from `clean`.
 - [ ] While it runs, `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` (elevated) returns nothing: the task removed itself.
 - [ ] **Password prompt**: `passwd` asks for the new Linux password twice. Typing doesn't echo; the script continues after it.
@@ -65,6 +66,7 @@ Start from the `clean` snapshot.
 - [ ] **Second run changes nothing**: run `Install-WslPython.cmd -UseDefaults`. No reboot question, no password prompt, each step says it's already done, and the `PLAY RECAP` shows `changed=0`.
 - [ ] **Second run with Debian already open**: keep a normal (not elevated) Debian tab open and run `Install-WslPython.cmd -UseDefaults` again. Does the playbook still read its files from Program Files (see the top unknown above)? Write down what happened.
 - [ ] Resume task gone: `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` returns nothing.
+- [ ] **Manual -Resume waits once**: run `Install-WslPython.cmd -Resume`. It resumes with the saved choices, changes nothing, and at the end shows only the launcher's `Press any key to continue . . .`, not `Press Enter to close this window` first (that wait is for the run the resume task starts, which passes `-FromTask`).
 - [ ] **Logs** are where the README says: `C:\Program Files\WslPythonSetup\setup-<timestamp>.log`, one per run, including the resumed run (open them from an elevated window). `%UserProfile%\.wslconfig` has `[wsl2]` with `guiApplications=false`.
 - [ ] Copy the logs out (see section 6), then roll back to `clean`.
 
@@ -75,7 +77,7 @@ Start from the `clean` snapshot. Below, `D:` stands for your Dev Drive letter.
 - [ ] Run `Install-WslPython.cmd`, Option `B`, your Dev Drive letter, Enter for `WslRoot` (`D:\WSL`), same git answers as Option A.
 - [ ] Everything from Option A again: reboot and resume, password prompt, the Program Files question, playbook summary, the checks in a new terminal, the second run with `changed=0`, task gone, logs.
 - [ ] Debian's disk is on the Dev Drive: `D:\WSL\Debian\ext4.vhdx` exists, and `wsl --list --verbose` shows `Debian` with version `2`.
-- [ ] `%UserProfile%\.wslconfig` has `swapFile=D:\\WSL\\swap.vhdx`, `crashDumpFolder=D:\\WSL\\crashes` and, under `[general]`, `distributionInstallPath=D:\\WSL`.
+- [ ] `%UserProfile%\.wslconfig` has `swapFile=D:\\WSL\\swap.vhdx` and `crashDumpFolder=D:\\WSL\\crashes`, and no `distributionInstallPath`: the setup doesn't write that key, which would move every later distro (Debian goes to `D:\WSL\Debian` through `wsl --install --location`).
 - [ ] **WslRoot ACL**, in an elevated PowerShell:
 
   ```powershell
@@ -92,8 +94,11 @@ Start from the `clean` snapshot. Below, `D:` stands for your Dev Drive letter.
 Each from the `clean` snapshot. The point is that the script stops with a clear `ERROR` line and leaves nothing half-broken.
 
 - [ ] **No administrator rights**: signed in as `tester`, open a normal (**not elevated**) Command Prompt in `C:\Users\tester\Downloads\bootstrap` and run `Install-WslPython.cmd`. It prints `Asking for administrator rights...` and the UAC prompt appears (it must ask, not start elevated silently). Click **No**. The window prints `ERROR: Could not get administrator rights...` and waits for a key; nothing else runs. Do the same by double-clicking `Install-WslPython.cmd` in Explorer: UAC prompt, **No**, the same `ERROR`, nothing else.
+- [ ] **Elevation from a folder with a parenthesis, with quoted arguments**: copy the extracted folder to `C:\Users\tester\Downloads\wsl-python-setup (1)`. In a normal (**not elevated**) Command Prompt in that folder, run `Install-WslPython.cmd -GitUserName "Jane Doe" -PythonVersions 3.14,3.15 -DryRun` and accept the UAC prompt. The elevated window shows the summary with Git user.name `Jane Doe` and Python `3.14, 3.15`, then `Dry run: nothing was changed.`, and waits for a key. Do the same with `Install-WslPython.cmd -GitUserName "Alice & Bob!" -DryRun`: the summary shows exactly `Alice & Bob!`. Then double-click `Install-WslPython.cmd` in that folder in Explorer and accept UAC: the questions start in the elevated window. Press Enter until `Continue? [Y/n]`, answer `n`, and it prints `Cancelled. No setup step ran.` Roll back to `clean` afterwards (that run created the work folder in Program Files).
+- [ ] **Refused from a folder with a percent sign**: copy the extracted folder to `C:\Users\tester\Downloads\100% test`. In a normal (**not elevated**) Command Prompt in that folder, run `Install-WslPython.cmd -DryRun`. It prints `ERROR: The path of Install-WslPython.cmd contains a % sign...` and waits for a key; no UAC prompt appears. Delete that folder afterwards.
 - [ ] **The .ps1 without administrator rights**: in a normal (**not elevated**) PowerShell in the same folder, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-WslPython.ps1`. It prints the `ERROR` line `Run this as administrator: double-click Install-WslPython.cmd (it asks for the rights), or use an elevated PowerShell.`, and `$LASTEXITCODE` is `1`. No question is asked.
-- [ ] **Nothing changed by those three refusals**: `Test-Path "$env:ProgramFiles\WslPythonSetup"` and `Test-Path "$env:USERPROFILE\.wslconfig"` are both `False` (as on the `clean` snapshot), and in an elevated PowerShell `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` returns nothing. Roll back to `clean` anyway before the next drill.
+- [ ] **Nothing changed by those refusals**: `Test-Path "$env:ProgramFiles\WslPythonSetup"` and `Test-Path "$env:USERPROFILE\.wslconfig"` are both `False` (as on the `clean` snapshot), and in an elevated PowerShell `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` returns nothing. Roll back to `clean` anyway before the next drill.
+- [ ] **Over-the-shoulder prompt**: create a **standard** (not administrator) local user `standard` (same way as `tester`, but leave it a standard user) and sign in as `standard`. Get the branch again as in section 2, extracted to `C:\Users\standard\Downloads\bootstrap`, and double-click `Install-WslPython.cmd` there. Approve the UAC prompt with the `tester` account and its password. The elevated window prints an `ERROR` line saying it runs as `<VM name>\tester` while `<VM name>\standard` is signed in, and that nothing was changed; it waits for a key. Then, as `tester` in an elevated PowerShell: `Test-Path "$env:ProgramFiles\WslPythonSetup"` is `False`, `Get-ScheduledTask -TaskName WslPythonSetup-Resume -ErrorAction SilentlyContinue` returns nothing, and `C:\Users\tester\.wslconfig` does not exist. Roll back to `clean` before the next drill.
 - [ ] **Cancel the password**: at the `passwd` prompt, type two different passwords. The script says `Try again` (a `WARN` line); mismatch three times and it stops with an `ERROR` line telling you to run `passwd` yourself. Run `Install-WslPython.cmd` again: a `WARN` line says the user has no usable password yet, it asks for the password again, then finishes. Note anything else it asked or redid.
 - [ ] **Ctrl+C at the password**: roll back, run again, and press `Ctrl+C` at the `passwd` prompt. Write down what happens (does the window close, is there an `ERROR` line?), then run `Install-WslPython.cmd` again and check it recovers the same way.
 - [ ] **Junction inside WslRoot** (Option B): before the first run, in an elevated cmd:
@@ -107,6 +112,15 @@ Each from the `clean` snapshot. The point is that the script stops with a clear 
   ```
 
   Run `Install-WslPython.cmd` with Option B. After the reboot and resume, step `[2/9] Dev Drive` stops with an `ERROR` naming `D:\WSL\Debian\link` as a link, before `.wslconfig` or Debian are touched. Run the two `icacls` lines again into `acl-after.txt` and compare: `fc %USERPROFILE%\Desktop\acl-before.txt %USERPROFILE%\Desktop\acl-after.txt` reports no differences. Then delete the junction with `rmdir D:\WSL\Debian\link` and run again: it should now go through.
+- [ ] **Junction above WslRoot** (Option B): roll back, then in an elevated cmd:
+
+  ```bat
+  mkdir C:\Users\tester\Documents\parent-target
+  mklink /J D:\parent C:\Users\tester\Documents\parent-target
+  icacls C:\Users\tester\Documents\parent-target > %USERPROFILE%\Desktop\parent-before.txt
+  ```
+
+  Run `Install-WslPython.cmd` with Option B and `D:\parent\WSL` for `WslRoot`. Step `[2/9] Dev Drive` stops with an `ERROR` naming `D:\parent` as a link, before `.wslconfig` or Debian are touched. `C:\Users\tester\Documents\parent-target` has no `WSL` folder, and `icacls` into `parent-after.txt` plus `fc` shows no differences. Then `rmdir D:\parent` (removes only the junction) and `mkdir D:\parent`, then run again with the same `WslRoot` and write down what it says. With the drive root's default permissions (Authenticated Users may change new folders), it stops with an `ERROR` naming `D:\parent` as a folder that other accounts can change; run `icacls D:\` and send the output with your notes. Run once more with `D:\WSL`: it goes through.
 
 ## 6. What to send back
 
