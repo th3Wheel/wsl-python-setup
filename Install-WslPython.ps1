@@ -889,7 +889,7 @@ function Assert-WslRootAncestor {
                 "Or, if only you use $folder, lock it the way the setup locks WslRoot (other accounts lose access to everything in it) from an elevated Command Prompt: " +
                 "icacls `"$folder`" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *${userSid}:(OI)(CI)F " +
                 "(keep that lock while WslRoot exists, because other accounts could rename an open $folder, and WslRoot with it; " +
-                "to undo it, first remove WslRoot with wsl --unregister <DistroName>, then rmdir /s /q `"$Path`", and only then run icacls `"$folder`" /inheritance:e, then icacls `"$folder`" /reset). " +
+                "to undo it, first remove WslRoot: wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q `"$Path`", and only then run icacls `"$folder`" /inheritance:e, then icacls `"$folder`" /reset). " +
                 "If the setup still refuses it after you lock it, another account owns it or has its own entry on it: use $drive\WSL.")
         }
     }
@@ -1019,7 +1019,7 @@ function Protect-WslRoot {
                 throw "$folder was created by someone else at the same moment. Run Install-WslPython.cmd again."
             }
             Add-CreatedFolderRecord -Path $folder
-            Write-StatusLine -Level INFO -Message "Created $folder on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in $script:CreatedFoldersPath. Keep that lock while WslRoot exists; give $folder its inherited permissions back only after removing WslRoot (wsl --unregister <DistroName>, then rmdir /s /q `"$full`"), as the README section Clean up says."
+            Write-StatusLine -Level INFO -Message "Created $folder on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in $script:CreatedFoldersPath. Keep that lock while WslRoot exists; give $folder its inherited permissions back only after removing WslRoot (wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q `"$full`"), as the README section Clean up says."
         }
         New-LockedDirectory -Path $Path -Acl (Get-WslRootAcl)
         if (-not (Test-WslRootLocked -Path $Path)) {

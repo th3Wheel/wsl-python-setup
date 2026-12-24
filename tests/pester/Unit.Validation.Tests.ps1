@@ -791,7 +791,7 @@ Describe 'Assert-WslRootAncestor (attributes and permissions mocked)' -Tag 'Unit
         $message.Contains($lock) | Should -BeTrue -Because $message
         $message.Contains('icacls "Z:\a" /inheritance:e, then icacls "Z:\a" /reset') | Should -BeTrue -Because $message
         $message.Contains('keep that lock while WslRoot exists') | Should -BeTrue -Because $message
-        $message.Contains('first remove WslRoot with wsl --unregister <DistroName>, then rmdir /s /q "Z:\a\WSL", and only then run icacls "Z:\a" /inheritance:e') | Should -BeTrue -Because $message
+        $message.Contains('first remove WslRoot: wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q "Z:\a\WSL", and only then run icacls "Z:\a" /inheritance:e, then icacls "Z:\a" /reset') | Should -BeTrue -Because $message
     }
 }
 
@@ -854,7 +854,7 @@ Describe 'Protect-WslRoot and the folders on the way (all disk calls mocked)' -T
         $script:Existing = @('Z:\a')
         Protect-WslRoot -Path 'Z:\a\b\WSL'
         Should -Invoke Write-StatusLine -Times 1 -Exactly -ParameterFilter {
-            $Level -eq 'INFO' -and $Message -like 'Created Z:\a\b on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in *created-folders.txt. Keep that lock while WslRoot exists; give Z:\a\b its inherited permissions back only after removing WslRoot (wsl --unregister <DistroName>, then rmdir /s /q "*Z:\a\b\WSL"), as the README section Clean up says.'
+            $Level -eq 'INFO' -and $Message -like 'Created Z:\a\b on the way to WslRoot. It is locked to you, SYSTEM and Administrators (inheritance off) and listed in *created-folders.txt. Keep that lock while WslRoot exists; give Z:\a\b its inherited permissions back only after removing WslRoot (wsl --unregister <DistroName>, then remove the swapFile and crashDumpFolder lines that point into WslRoot from %USERPROFILE%\.wslconfig, then wsl --shutdown, then rmdir /s /q "*Z:\a\b\WSL"), as the README section Clean up says.'
         }
         Should -Invoke Write-StatusLine -Times 0 -Exactly -ParameterFilter { $Level -eq 'INFO' -and $Message -like 'Created Z:\a *' }
         Should -Invoke Add-CreatedFolderRecord -Times 2 -Exactly
