@@ -1849,6 +1849,31 @@ function Assert-DistroAnsibleCore {
     return $true
 }
 
+function Assert-NewDistroSupported {
+    <#
+    .SYNOPSIS
+        Stops the setup, before it changes anything, when it would have to install a distro other than Debian.
+    .DESCRIPTION
+        The setup only installs Debian (Debian 13, trixie, is the supported target). A distro other
+        than Debian that is already installed is checked later by Assert-DistroAnsibleCore. One that
+        isn't would otherwise get the Dev Drive lock, the .wslconfig change, a WSL shutdown and the
+        install before that check could refuse it. Before WSL 2 is ready (-PlatformReady $false) the
+        installed distros can't be listed, so any name other than Debian is refused then too.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [pscustomobject] $Settings,
+        [Parameter(Mandatory)] [bool] $Installed,
+        [Parameter(Mandatory)] [bool] $PlatformReady
+    )
+    $distro = [string]$Settings.DistroName
+    if ($Installed -or $distro -eq 'Debian') { return }
+    $state = "isn't installed"
+    if (-not $PlatformReady) { $state = "can't be installed yet, because WSL 2 isn't ready" }
+    throw ('-DistroName {0} {1}, and the setup only installs Debian (Debian 13, trixie, is the supported target), so it stops here, before it changes WSL, .wslconfig or the Dev Drive. ' +
+        'Run Install-WslPython.cmd -DistroName Debian instead. To use {0} anyway, install it yourself once WSL 2 works, then run the setup again: it checks whether {0} offers a new enough ansible-core.') -f $distro, $state
+}
+
 function Install-BootstrapPackage {
     <#
     .SYNOPSIS
@@ -2372,7 +2397,10 @@ function Invoke-Setup {
     # A distro that doesn't start before wsl --update is checked again after it, which may have fixed the start.
     $ansibleChecked = $false
     $platformReady = [bool](Test-WslPlatformReady)
-    if ($platformReady -and (Test-DistroInstalled -Name $Settings.DistroName)) {
+    # Before WSL is ready no distro can be listed, so only Debian, which the setup installs itself, goes on then.
+    $distroInstalled = $platformReady -and [bool](Test-DistroInstalled -Name $Settings.DistroName)
+    Assert-NewDistroSupported -Settings $Settings -Installed $distroInstalled -PlatformReady $platformReady
+    if ($distroInstalled) {
         $ansibleChecked = [bool](Assert-DistroAnsibleCore -Settings $Settings -DeferStartFailure)
     }
     $platformNeedsReboot = Install-WslPlatform -IsResume $IsResume -PlatformReady $platformReady

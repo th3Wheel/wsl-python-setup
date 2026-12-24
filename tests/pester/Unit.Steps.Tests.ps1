@@ -305,6 +305,42 @@ Describe 'Invoke-Setup order' -Tag 'Unit' {
         $script:Calls.IndexOf('Unregister-ResumeTask') | Should -BeGreaterThan $script:Calls.IndexOf('Test-DefaultUser')
     }
 
+    It 'refuses a distro other than Debian that is not installed, before the WSL platform step, the Dev Drive or .wslconfig' {
+        Mock Test-DistroInstalled { return $false }
+        $settings = Get-TestSetting -Override @{ Option = 'B'; WslRoot = 'D:\WSL'; DistroName = 'Ubuntu-22.04' }
+        { Invoke-Setup -Settings $settings -IsResume $false } |
+            Should -Throw -ExpectedMessage "-DistroName Ubuntu-22.04 isn't installed, and the setup only installs Debian (Debian 13, trixie, is the supported target)*Run Install-WslPython.cmd -DistroName Debian instead*"
+        Should -Invoke Initialize-DevDrive -Times 0 -Exactly
+        Should -Invoke Update-WslConfigFile -Times 0 -Exactly
+        Should -Invoke Install-WslPlatform -Times 0 -Exactly
+        Should -Invoke Install-Distro -Times 0 -Exactly
+        $script:Calls.Count | Should -Be 0
+    }
+
+    It 'refuses a distro other than Debian before WSL is ready, without listing the distros' {
+        $script:PlatformReady = $false
+        Mock Test-DistroInstalled { return $true }
+        { Invoke-Setup -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-22.04' }) -IsResume $false } |
+            Should -Throw -ExpectedMessage "-DistroName Ubuntu-22.04 can't be installed yet, because WSL 2 isn't ready, and the setup only installs Debian*"
+        Should -Invoke Test-DistroInstalled -Times 0 -Exactly
+        $script:Calls.Count | Should -Be 0
+    }
+
+    It 'lets an installed distro other than Debian through to the ansible-core check' {
+        Mock Test-DistroInstalled { return $true }
+        Invoke-Setup -Settings (Get-TestSetting -Override @{ DistroName = 'Ubuntu-24.04' }) -IsResume $false
+        $script:Calls[0] | Should -BeExactly 'Assert-DistroAnsibleCore'
+        $script:Calls | Should -Contain 'Install-Distro'
+    }
+
+    It 'lets Debian through when it is not installed yet, and when WSL is not ready' {
+        Mock Test-DistroInstalled { return $false }
+        { Invoke-Setup -Settings (Get-TestSetting) -IsResume $false } | Should -Not -Throw
+        $script:PlatformReady = $false
+        { Invoke-Setup -Settings (Get-TestSetting -Override @{ DistroName = 'debian' }) -IsResume $false } | Should -Not -Throw
+        $script:Calls | Should -Contain 'Install-Distro'
+    }
+
     It 'does not look at the distro when WSL needs a reboot first' {
         $script:PlatformReady = $false
         $script:PlatformNeedsReboot = $true
