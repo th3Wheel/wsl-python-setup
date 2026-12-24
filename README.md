@@ -102,7 +102,7 @@ The vars file is YAML. Keep the `!unsafe` tags on the git values: they stop Ansi
 sudo /usr/bin/ansible-playbook wsl-python.yml -e target_user="$USER"
 ```
 
-The playbook checks for ansible-core 2.16 or later (Debian 12's 2.14 is too old) and only uses its built-in modules.
+The playbook checks for ansible-core 2.16 or later (Debian 12's 2.14 is too old) and only uses its built-in modules. It also checks that `python_versions` and `python_default` are in X.Y form, such as `3.14` (uv installs the newest patch release; `3.14.2` is refused before anything changes).
 
 ## Logs and saved files
 

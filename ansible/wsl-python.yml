@@ -65,11 +65,16 @@
           - target_user is defined
           - target_user | length > 0
           - python_versions | length > 0
+          # X.Y only, as Install-WslPython.ps1 checks: uv reports X.Y, so 3.14.2
+          # would install and then fail the version check after it.
+          - python_versions | map('string') | reject('match', '^3\\.\\d{1,2}\\Z') | list | length == 0
+          - (python_default | string) is match('^3\\.\\d{1,2}\\Z')
           - python_default in python_versions
         fail_msg: >-
           target_user must be set (for example -e target_user=yourname),
-          python_versions must not be empty, and python_default must be one of
-          python_versions.
+          python_versions must not be empty, every item of python_versions and
+          python_default must be a Python version in X.Y form, such as 3.14
+          (not 3.14.2), and python_default must be one of python_versions.
         quiet: true
 
     # Defence in depth only: this check does not prevent template injection.

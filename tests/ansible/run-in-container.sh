@@ -64,13 +64,14 @@ create_test_user() {
   fi
 }
 
-# Same environment and arguments as Invoke-Playbook.
+# Same environment and arguments as Invoke-Playbook; any further arguments (extra -e) go last.
 run_playbook() {
   local vars_file=$1
+  shift
   (
     cd /
     env ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-      ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}"
+      ANSIBLE_PIPELINING=1 /usr/bin/ansible-playbook "${work_dir}/wsl-python.yml" -e "@${vars_file}" "$@"
   )
 }
 
@@ -94,6 +95,29 @@ expect_rejected() {
     fail "${label}: the playbook went on past the assert"
   fi
   pass "${label}: rejected by the git identity assert"
+}
+
+# A Python version that isn't X.Y (uv reports X.Y) must stop the run at the variable check, before any change.
+expect_version_rejected() {
+  local label=$1 log_file rc=0
+  shift
+  log_file="${work_dir}/${label}.log"
+  # shellcheck disable=SC2310 # the failure is the expected result, so set -e must not stop here
+  run_playbook "${work_dir}/vars.yml" "$@" >"${log_file}" 2>&1 || rc=$?
+  if [[ ${rc} -eq 0 ]]; then
+    cat "${log_file}"
+    fail "${label}: the playbook accepted a Python version that isn't in X.Y form ($*)"
+  fi
+  if ! grep -q 'TASK \[Check the variables\]' "${log_file}" ||
+    ! grep -q 'must be a Python version in X.Y form' "${log_file}"; then
+    cat "${log_file}"
+    fail "${label}: the playbook failed, but not at the variable check"
+  fi
+  if grep -q 'TASK \[Install base packages\]' "${log_file}"; then
+    cat "${log_file}"
+    fail "${label}: the playbook went on past the variable check"
+  fi
+  pass "${label}: rejected by the variable check"
 }
 
 ansible_core_version() {
@@ -146,6 +170,10 @@ YAML
   echo "===== Template in git_user_name"
   expect_rejected "untagged" "${work_dir}/vars.untagged.yml"
   expect_rejected "tagged-unsafe" "${work_dir}/vars.unsafe.yml"
+
+  echo "===== Python versions not in X.Y form"
+  expect_version_rejected "exact-default" -e python_default=3.14.2 -e '{"python_versions": ["3.14.2"]}'
+  expect_version_rejected "exact-in-list" -e '{"python_versions": ["3.14", "3.15.1"]}'
 
   local run changed
   for run in 1 2; do
